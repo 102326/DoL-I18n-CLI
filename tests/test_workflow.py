@@ -359,6 +359,51 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.cli(*args, code=4)["code"], "STALE_PREPARED")
 
     @unittest.skipUnless(shutil.which("node"), "Node required for JS probe")
+    def test_game_version_evidence_at_export(self):
+        fixture(self.root)
+        result = self.cli("prepare")
+        probe = Path(result["build"]["artifacts"][1]["path"])
+        boot, payload = inspect_mod(probe)
+        with zipfile.ZipFile(probe) as z:
+            script = z.read(PROBE).decode()
+        request = dict(probe=script, dictionary=payload, version=boot["version"],
+                       units=list(read_lines(Path(result["folder"])/"units.jsonl")))
+
+        def capture(mode, **versions):
+            data = subprocess.check_output(["node", str(ROOT/"tests/probe.cjs")],
+                                           input=json.dumps(dict(request, mode=mode, **versions)).encode())
+            path = self.root / (mode + ".json")
+            path.write_bytes(data)
+            return path
+
+        cold = capture("cold", startConfig="v2.0.0")
+        hot = capture("hot", startConfig="2.0.0")
+        args = ["verify", "--prepared", "--pair", cold, hot]
+        pair = self.cli(*args)["runtime"]
+        self.assertEqual([o["game_source"] for o in pair["observations"]], ["StartConfig.version"]*2)
+        self.assertEqual(pair["observations"][0]["game"], "2.0.0")
+        capture("hot")
+        self.assertEqual(self.cli(*args, code=4)["code"], "GAME_UNOBSERVED")
+        capture("hot", game="2.0.0")
+        self.assertEqual(self.cli(*args, code=4)["code"], "MOD_ORDER_CHANGED")
+
+        for passage, config, error in [
+            ("2.0.0", "2.0.0", None),
+            ("2.0.0", "2.0.0-beta", "game_version_conflict"),
+            ("2.0.0", "2.0.0 extra text", "game_version_invalid"),
+            ("", "2.0.0.1", "game_version"),
+            ("", "2.0.0-preview", "game_version"),
+        ]:
+            with self.subTest(passage=passage, config=config):
+                path = capture("cold", game=passage, startConfig=config)
+                result = self.cli("verify", "--prepared", "--runtime", path, code=4 if error else 0)
+                if error:
+                    details = result["details"]
+                    self.assertIn(error, details["probe_errors"] + details["errors"])
+                else:
+                    self.assertEqual(result["runtime"]["game_source"], "Version+StartConfig.version")
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for JS probe")
     def test_prepared_observations_require_order_and_matching_package(self):
         fixture(self.root)
         result = self.cli("prepare")

@@ -172,6 +172,8 @@ def analyze(cfg, state, event):
                    origins=dict(Counter(r["origin"] for r in rows)),
                    decisions=dict(Counter(r["decision"] for r in rows)),
                    history=dict(Counter(r["status"] for r in ledger)),
+                   typeb_projected=dict(Counter(entry["status"] for ref, entry in zip(refs, ledger)
+                                                if "old_host_pos" in ref)),
                    reference_count=len(refs),
                    pending_chars=sum(len(r["original"]) for r in todo),
                    review_reasons=dict(Counter(s for r in todo for s in r["issues"])),

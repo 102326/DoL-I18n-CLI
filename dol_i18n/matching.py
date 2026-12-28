@@ -87,12 +87,44 @@ class Index:
         unit = self.corpus.targets[key][0]
         if ref["filename"] and ref["filename"] != PurePosixPath(unit.path).name:
             return values, "filename_mismatch"
-        exact = [v for v in values if v["pos"] == ref["pos"] and v["pos"] >= 0]
+        offset = ref.get("old_host_pos", ref["pos"])
+        exact = [v for v in values if v["pos"] == offset and v["pos"] >= 0]
         if len(exact) == 1:
             return exact, ""
         # Legacy code point offsets are useful hints, not trusted TypeB positions.
         legacy = [v for v in values if v["position"] == ref["pos"]]
         return legacy or values, "offset_mismatch"
+
+
+def _project_group(units, items):
+    """Prove one source-to-host whitespace shift for the whole old ModI18N group."""
+    if len(units) != 1:
+        return
+    unit = units[0]
+    if unit.host != "trimmed" or abs(unit.shift) not in (1, 2):
+        return
+    filename = PurePosixPath(unit.path).name
+    for ref in items:
+        if ref["filename"] and ref["filename"] != filename:
+            return
+        text, pos = ref["original"], ref["pos"]
+        # Whitespace adds one UTF-16 unit per character. Convert the projected
+        # boundary before indexing Python strings; never round a surrogate split.
+        start = codepoint(unit.extra, pos + unit.shift)
+        if (start < 0 or start < unit.shift or not unit.body.startswith(text, start)
+                or not unit.source.startswith(text, start - unit.shift)):
+            return
+        # The original matcher also checks adjacent positions. Reject a second
+        # possible match (including at the declared position), never search to fit.
+        for delta in (0, -1, -2, 1, 2):
+            if delta != unit.shift:
+                other = codepoint(unit.extra, pos + delta)
+                if other >= 0 and unit.body.startswith(text, other):
+                    return
+    # One constant shift preserves the checked order and non-overlap. Keep
+    # both ref.pos and raw.pos untouched. Output always uses the new row's pos.
+    for ref in items:
+        ref["old_host_pos"] = ref["pos"] + unit.shift
 
 
 def _augment(index, ref):
@@ -106,7 +138,7 @@ def _augment(index, ref):
     u = units[0]
     if u.host in ("different", "missing"):
         return
-    text, offset = ref["original"], ref["pos"]
+    text, offset = ref["original"], ref.get("old_host_pos", ref["pos"])
     pos = codepoint(u.extra, offset)
     if pos < 0 or not u.body.startswith(text, pos):
         return
@@ -175,12 +207,6 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
     for corpus in (before, after):
         add_audit_rows(corpus)
     old, new = Index(before), Index(after)
-    for ref in refs:
-        _augment(old, ref)
-        _augment(new, ref)
-    pairs, used = pair_rows(old, new)
-    links = defaultdict(list)
-    candidates = defaultdict(list)
     dirty = set()
     # A single failing old TypeB substitution can roll back the whole passage.
     # Block auto-fill of overlapping or malformed old groups before counting reuse.
@@ -188,13 +214,22 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
     for ref in refs:
         if ref["format"] == "typeB":
             by_group[ref["source"], ref["group"], ref["kind"], ref["name"]].append(ref)
-    for (_, _, kind, name), items in by_group.items():
+    for (source, _, kind, name), items in by_group.items():
         end = 0
         for r in sorted(items, key=lambda x:x["pos"]):
             if r["pos"] < end or not r["original"]:
                 dirty.add((kind, name))
                 r["overlap"] = True
             end = max(end, r["pos"]+utf16(r["original"]))
+        if (source == "mod" and trusted_version and kind in ("passage", "js")
+                and (kind, name) not in dirty):
+            _project_group(before.targets.get((kind, name), ()), items)
+    for ref in refs:
+        _augment(old, ref)
+        _augment(new, ref)
+    pairs, used = pair_rows(old, new)
+    links = defaultdict(list)
+    candidates = defaultdict(list)
     for ref in refs:
         if (not ref["translation"].strip() or ref["translation"].strip() == ref["original"].strip()):
             ref["reason"] = "untranslated"

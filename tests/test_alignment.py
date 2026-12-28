@@ -11,7 +11,7 @@ from dol_i18n.common import (STORY, OUTPUT, Problem, members, parse, utf16,
 from dol_i18n.config import Project
 from dol_i18n.dictionary import from_mod
 from dol_i18n.matching import compare, account
-from dol_i18n.pack import replay
+from dol_i18n.pack import compile_payload, replay
 from dol_i18n.pipeline import analyze, snapshot
 from dol_i18n.sources import (astrals, codepoint, detect_version, extract,
                                inventory, offset16)
@@ -196,6 +196,95 @@ class Alignment(unittest.TestCase):
             rows,_=compare(self.corpus(self.old),self.corpus(self.new),refs)
             self.assertTrue(all("old_target_mismatch" in r["issues"] and
                                 not r["translation"] for r in rows))
+
+    def test_typeb_trimmed_group_projects_utf16_and_keeps_original_positions(self):
+        self.source(":: Desk\n\n\nOpen\n📦\nSave\n")
+        host = self.root/"host.html"
+        host.write_text('<tw-passagedata name="Desk">Open\n📦\nSave</tw-passagedata>', encoding="utf-8")
+        refs = references([dict(pN="Desk", f="Save", t="保存", pos=10),
+                           dict(pN="Desk", f="Open", t="打开", pos=2)])
+        rows, _ = compare(self.corpus(self.old, host), self.corpus(self.new, host), refs)
+        self.assertEqual([r["pos"] for r in refs], [10, 2])
+        self.assertEqual([r["raw"]["pos"] for r in refs], [10, 2])
+        self.assertEqual([r.get("old_host_pos") for r in refs], [8, 0])
+        self.assertEqual([r["status"] for r in account(refs, rows)], ["retained"]*2)
+        payload = compile_payload({"typeB": {}}, rows, refs)
+        self.assertEqual([r["pos"] for r in payload["typeB"][STORY]], [0, 8])
+        replay(payload, [dict(kind="passage", name="Desk", body="Open\n📦\nSave", host="trimmed")])
+
+    def test_typeb_projection_requires_versioned_mod_not_standalone_dictionary(self):
+        self.source(":: Desk\n\nOpen\n")
+        host = self.root / "host.html"
+        host.write_text('<tw-passagedata name="Desk">Open</tw-passagedata>', encoding="utf-8")
+        payload = {"typeB": {STORY: [dict(pN="Desk", f="Open", t="打开", pos=1)], OUTPUT: []}}
+        standalone = self.root / "dictionary.json"
+        write_json(standalone, payload)
+        _, stats = self.project(old_host=host, new_host=host, dictionary=standalone)
+        self.assertEqual(stats["decisions"], {"review": 1})
+        self.assertFalse(stats["typeb_projected"])
+        mod = self.root / "old.zip"
+        for game, expected in [("=0.1.1", {}), ("^0.1.0", {}), ("=0.1.0", {"retained": 1})]:
+            with self.subTest(game=game):
+                boot = dict(name="ModI18N", version="demo", additionFile=["i18n.json"],
+                            styleFileList=[], scriptFileList=[], tweeFileList=[], imgFileList=[],
+                            dependenceInfo=[dict(modName="GameVersion", version=game)])
+                with zipfile.ZipFile(mod, "w") as z:
+                    z.writestr("boot.json", json.dumps(boot))
+                    z.writestr("i18n.json", json.dumps(payload))
+                _, stats = self.project(old_host=host, new_host=host, mod=mod)
+                self.assertEqual(stats["typeb_projected"], expected)
+                self.assertEqual(stats["decisions"], {"auto" if expected else "review": 1})
+
+    def test_typeb_trimmed_group_rejects_guessing(self):
+        self.source(":: Desk\n\nOpen\nSave\n")
+        host = self.root/"host.html"
+        host.write_text('<tw-passagedata name="Desk">Open\nSave</tw-passagedata>', encoding="utf-8")
+        for positions, trusted, file in [((1, 5), True, "ui.twee"), ((1, 7), True, "ui.twee"),
+                                         ((1, 6), False, "ui.twee"), ((1, 6), True, "other.twee")]:
+            with self.subTest(positions=positions, trusted=trusted, file=file):
+                refs = references([dict(pN="Desk", f="Open", t="打开", pos=positions[0], fileName=file),
+                                   dict(pN="Desk", f="Save", t="保存", pos=positions[1], fileName=file)])
+                rows, _ = compare(self.corpus(self.old, host), self.corpus(self.new, host),
+                                  refs, trusted_version=trusted)
+                self.assertFalse(any("old_host_pos" in r for r in refs))
+                self.assertTrue(all("old_target_mismatch" in r["issues"] for r in rows))
+        # A translation in a changed passage needs review despite a provable old position.
+        self.source(":: Desk\n\nOpen\nSave\n", ":: Desk\n\nOpen\nClose\n")
+        new_host = self.root/"new.html"
+        new_host.write_text('<tw-passagedata name="Desk">Open\nClose</tw-passagedata>', encoding="utf-8")
+        refs = references([dict(pN="Desk", f="Open", t="打开", pos=1)])
+        rows, _ = compare(self.corpus(self.old, host), self.corpus(self.new, new_host), refs)
+        self.assertIn("context_changed", next(r for r in rows if r["original"] == "Open")["issues"])
+        self.assertFalse(any(r["translation"] for r in rows))
+
+    def test_typeb_nearby_duplicate_and_overlapping_spans_are_not_repaired(self):
+        self.source(":: Desk\n\nA A\n")
+        host = self.root/"host.html"
+        host.write_text('<tw-passagedata name="Desk">A A</tw-passagedata>', encoding="utf-8")
+        for entries in [[("A", 1)], [("A A", 1), (" A", 2)]]:
+            refs = references([dict(pN="Desk", f=en, t="测试", pos=pos) for en, pos in entries])
+            rows, _ = compare(self.corpus(self.old, host), self.corpus(self.new, host), refs)
+            self.assertFalse(any("old_host_pos" in r for r in refs))
+            self.assertFalse(any(r["translation"] for r in rows))
+
+    def test_typeb_js_adjustment_preserves_code_checks_and_manual_spans(self):
+        label = 'node.textContent = "Open";'
+        self.source(label, name="status.js")
+        self.source(":: File\n\n<span>Open</span>\n")
+        host = self.root/"host.html"
+        host.write_text('<tw-storydata><script>/* twine-user-script #1: "game/status.js" */\n' +
+                        label + '</script><tw-passagedata name="File">&lt;span&gt;Open&lt;/span&gt;'
+                        '</tw-passagedata></tw-storydata>', encoding="utf-8")
+        for translated, allowed in [(label.replace("Open", "打开"), True), ('node.hidden = "打开";', False)]:
+            refs = references([dict(pN="File", f="Open", t="打开", pos=7)],
+                              [dict(js=True, fileName="status.js", f=label, t=translated, pos=0)])
+            rows, _ = compare(self.corpus(self.old, host), self.corpus(self.new, host), refs)
+            self.assertEqual([r.get("old_host_pos") for r in refs], [6, 1])
+            self.assertEqual(next(r for r in rows if r["origin"]=="package_only")["translation"], "打开")
+            script = next(r for r in rows if r["kind"]=="js")
+            self.assertEqual(bool(script["translation"]), allowed)
+            if not allowed:
+                self.assertIn("script_structure", script["issues"])
 
     def test_archive_specific_utf8_and_legacy_folders(self):
         self.source(":: File\nOpen\n")

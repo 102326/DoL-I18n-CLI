@@ -19,6 +19,27 @@
     const data = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(data), x => x.toString(16).padStart(2,"0")).join("");
   }
+  function readGame(observation) {
+    // StartConfig is published by the game's scripts, after ModI18N earlyload.
+    // Keep the old passage observation even if the loader has since cleared its cache.
+    observation.gameSource = observation.game ? "Version" : "";
+    let live;
+    try { live = w.StartConfig?.version; }
+    catch { observation.errors.push("game_version_unavailable"); return; }
+    if (live === undefined) return;
+    const version = typeof live === "string" &&
+      live.trim().match(/^[vV]?(\d+(?:\.\w+){1,6}(?:[-+][\w.-]+)?)$/)?.[1];
+    if (!version) {
+      observation.errors.push("game_version_invalid");
+      return;
+    }
+    if (observation.game && observation.game !== version) {
+      observation.errors.push("game_version_conflict");
+      return;
+    }
+    observation.gameSource = observation.game ? "Version+StartConfig.version" : "StartConfig.version";
+    observation.game = version;
+  }
   async function report() {
     await pending;
     // readZipStream can return at the version gate before startReplace ever runs.
@@ -26,6 +47,7 @@
     // The normal ModLoader cache is empty *during* earlyload. Read final order at export.
     const observation = JSON.parse(JSON.stringify(state));
     observation.capturedAt = Date.now();
+    readGame(observation);
     // An apparently complete replacement can still have missing or late dependencies.
     // Query the loader at manual export, never change its checks or its selection.
     observation.dependencies = null;
@@ -117,7 +139,7 @@
     } catch { /* final order is collected at export */ }
     try {
       const s = w.modSC2DataManager.getSC2DataInfoCache().passageDataItems.map.get("Version")?.content;
-      state.game = s?.match(/"[vV](\d+(?:\.\w+)+)"/)?.[1] || "";
+      state.game = s?.match(/"[vV](\d+(?:\.\w+){1,6}(?:[-+][\w.-]+)?)"/)?.[1] || "";
     } catch { /* optional: the host may not expose the Version passage */ }
   }
   function queue(key, pairs, before, after) {

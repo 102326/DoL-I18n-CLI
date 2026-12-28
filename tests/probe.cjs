@@ -4,7 +4,7 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 const { webcrypto } = require("node:crypto");
 
-async function test({probe, dictionary, units, version, mode, game}) {
+async function test({probe, dictionary, units, version, mode, game, startConfig}) {
   let output = "";
   const matches = new Map();
   const input = dictionary.typeB.TypeBInputStoryScript.map(r => ({
@@ -54,7 +54,7 @@ async function test({probe, dictionary, units, version, mode, game}) {
     modSC2DataManager:{
       getDependenceChecker:()=>mode==="no-checker" ? undefined : { check:()=>mode!=="bad-dependency" },
       getModLoader:()=>({getModByNameOne:()=>({mod:{version:mode==="swapped"?"wrong":version}})}),getSC2DataInfoCache:()=>({
-      passageDataItems:{map:new Map([["Version",{content:'"v'+game+'"'}]])}
+      passageDataItems:{map:new Map(game ? [["Version",{content:'"v'+game+'"'}]] : [])}
     })}
   };
   await vm.runInNewContext(probe,{window, TextEncoder, crypto:webcrypto});
@@ -69,6 +69,8 @@ async function test({probe, dictionary, units, version, mode, game}) {
     assert.equal(matcher.replaceJs,replace);
   }
   loading=false;
+  // The game only publishes StartConfig after earlyload and startReplace.
+  if (startConfig !== undefined) window.StartConfig = {version:startConfig};
   return window.dolI18nProbe.report();
 }
 test(JSON.parse(fs.readFileSync(0, "utf8"))).then(

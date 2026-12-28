@@ -26,6 +26,7 @@ def observe(path, package, targets):
     obj = read_json(path)
     require(isinstance(obj, dict) and obj.get("schema") == "dol-i18n/probe-2"
             and isinstance(obj.get("game", ""), str)
+            and obj.get("gameSource", "") in ("", "Version", "StartConfig.version", "Version+StartConfig.version")
             and isinstance(obj.get("targets"), list)
             and isinstance(obj.get("order"), list)
             and all(isinstance(m, dict) and isinstance(m.get("name"), str) for m in obj["order"])
@@ -81,7 +82,8 @@ def observe(path, package, targets):
                 dependencies=obj.get("dependencies"),
                 started_at=obj.get("startedAt"), captured_at=obj.get("capturedAt"),
                 protocol=obj.get("protocol","unknown"),
-                game=obj.get("game", ""), selection=obj["order"], errors=errors,
+                game=obj.get("game", ""), game_source=obj.get("gameSource", ""),
+                selection=obj["order"], errors=errors,
                 probe_errors=obj.get("errors"), entries=dict(counts), differences=details)
 
 
@@ -89,12 +91,14 @@ def series(observations, check_cache):
     first = observations[0]
     modes = [e["cache"] for e in observations]
     same = all(e["selection"] == first["selection"] and e["game"] == first["game"]
+               and e.get("game_source") == first.get("game_source")
                and e.get("protocol") == first.get("protocol")
                and e.get("loader") == first.get("loader") and e.get("source") == first.get("source")
                for e in observations)
     if check_cache:
-        require(first["game"], "GAME_UNOBSERVED", "没有读到游戏版本，无法确认两次加载的版本", 4)
-        require(same, "MOD_ORDER_CHANGED", "两次加载的游戏、加载器、协议、选包来源或 Mod 顺序不同", 4)
+        require(all(e["game"] for e in observations), "GAME_UNOBSERVED",
+                "没有读到游戏版本，请在两次游戏启动完成后分别导出诊断", 4)
+        require(same, "MOD_ORDER_CHANGED", "两次加载的游戏版本、版本来源、加载器、协议、选包来源或 Mod 顺序不同", 4)
         require(modes[0] == "miss" and modes[1] == "hit", "CACHE_SEQUENCE",
                 "未观察到冷启动 miss 后紧接热启动 hit", 4, cache=modes)
         times = [(e.get("started_at"),e.get("captured_at")) for e in observations]

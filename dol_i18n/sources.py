@@ -311,7 +311,8 @@ def extract(root, info, recorded, host_path=None, *, sampled=False):
             if host is not None and kind in ("passage", "js"):
                 match, collisions = host.lookup(kind, name)
                 if sampled and kind == "js" and match is not None:
-                    origin = host.scripts[name][0][0].replace("\\", "/").removeprefix("./")
+                    # Some Windows builds double the backslashes inside the marker.
+                    origin = re.sub(r"[\\/]+", "/", host.scripts[name][0][0]).removeprefix("./")
                     origin = origin.rsplit("/game/", 1)[-1].removeprefix("game/")
                     if "/" in origin and origin != path:
                         corpus.warnings.append(dict(code="HOST_SCRIPT_PATH", path=path, name=name))

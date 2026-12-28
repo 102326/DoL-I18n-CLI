@@ -199,6 +199,7 @@ def dispatch(args, event):
                 require(evidence["passed"], "RUNTIME_MISMATCH", "运行时证据未通过，检查差异清单", 4,
                         source=str(path), observation=evidence.get("record"), errors=evidence["errors"],
                         phase=evidence["phase"], game=evidence["game"], expected_game=pkg["game_dep"],
+                        game_source=evidence["game_source"],
                         loader=evidence["loader"], selected_from=evidence["source"],
                         probe_errors=evidence["probe_errors"], entries=evidence["entries"],
                         differences=evidence["differences"][:10])
@@ -229,6 +230,8 @@ def human(name, result):
     print(f"提取 {summary['primary']['old']} → {summary['primary']['new']}  "
           f"自动继承 {counts.get('auto',0)}  待审 {counts.get('review',0)}  "
           f"未解释旧记录 {summary['history'].get('unresolved',0)}")
+    if summary.get("typeb_projected"):
+        print("旧包坐标校正（已计入旧记录统计）", dumps(summary["typeb_projected"]))
     for label, key in [("变更","changes"),("审计","audit"),("提示","warnings")]:
         if summary[key]:
             print(label, dumps(summary[key]))
@@ -257,8 +260,12 @@ def human(name, result):
     if "runtime" in result:
         runtime = result["runtime"]
         captures = runtime.get("observations", [runtime])
+        version_source = captures[0]["game_source"]
+        game = captures[0]["game"] or "未读到"
+        if version_source:
+            game += f"（{version_source}）"
         print(f"替换核对通过  {runtime['entries'].get('exact', 0)} 条  "
-              f"游戏 {captures[0]['game'] or '未读到'}  加载器 {captures[0]['loader']}  "
+              f"游戏 {game}  加载器 {captures[0]['loader']}  "
               f"来源 {captures[0]['source']}  "
               f"缓存 {' → '.join(str(c['cache']) for c in captures)}")
         for capture in captures:

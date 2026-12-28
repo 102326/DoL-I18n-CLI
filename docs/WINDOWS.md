@@ -152,12 +152,13 @@ $pkg = 'D:\I18n\替换为实际生成目录\ModI18N-trial-probe.mod.zip'
 | `CAPTURE_COUNT` | 目录中找不到唯一一组当前词典的观测。确认两次下载已完成，再用 `--pair` 选定两份文件。 |
 | `dependency_failed` | 加载器检测到依赖冲突。核对日志、所需 Mod、版本和顺序，包含其他启用的 Mod。 |
 | `dependency_unverified`、`loader_unavailable`、`source_unavailable` | 当前加载器未暴露预期接口。保留版本和日志，不能确认运行时兼容。 |
-| `MOD_ORDER_CHANGED` | 核对加载器、游戏、页面协议、选包来源和 Mod 顺序，尤其留意 IndexedDB 中的同名包。 |
-| `PROBE_SCHEMA`、`PROBE_CHANGED` | 用手中的 CLI 重新 prepare，并用新诊断副本重新导出。旧版探针没有依赖或选包来源证据。 |
+| `MOD_ORDER_CHANGED` | 核对加载器、游戏版本及来源、页面协议、选包来源和 Mod 顺序，尤其留意 IndexedDB 中的同名包。 |
+| `PROBE_SCHEMA`、`PROBE_CHANGED` | 保留旧记录，使用当前 CLI 重新 `prepare`，装入新诊断副本后另行导出。不要混用新旧观测。 |
 | `CONFIG_CONFLICT` | 当前参数与已有项目不同，检查配置或为另一对输入新建独立项目。 |
 | `NO_PREPARED` 或 `STALE_PREPARED` | 当前项目未完成准备或输入已改变。复核配置和抽样表后重新执行 prepare。 |
 | `PREPARED_RECEIPT` | 当前试验包或清单缺失或有改动。保留副本，核对来源后再准备。 |
-| `GAME_UNOBSERVED` 或 `game_version` | 未读到版本或版本不一致。检查本次实际加载版本和包内 GameVersion。 |
+| `GAME_UNOBSERVED` | 等游戏启动完成后再导出。检查游戏是否提供 `StartConfig.version` 或旧式 `Version` 段落。两份记录都需有游戏版本。 |
+| `game_version_conflict` 或 `game_version` | 检查页面上的版本来源是否相符，再核对新版 HTML、源码与实际启用的包。保留失败文件，勿手改观测。 |
 | `NO_EARLYLOAD` | 先核对旧壳脚本。仅静态或普通包可继续，无法按本流程判定诊断通过。 |
 | `STALE_REVIEW` | 输入或规则版本有变。保留旧表，在新批次复核。 |
 | `CANDIDATE_COUNT` | 没有唯一候选。手填译文并用 approve。 |

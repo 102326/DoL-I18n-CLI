@@ -254,6 +254,8 @@ class Sampling(unittest.TestCase):
         options = self.input + ["--file", "a/menu.js", "--dictionary", file] + self.hosts
         for marker, reason in (("b/menu.js", "host_mismatch"),
                                ("menu.js", "sample_script_path_unverified"),
+                               (r"game\\a\\menu.js", ""),
+                               (r"game\\b\\menu.js", "host_mismatch"),
                                ("game/a/menu.js", "")):
             with self.subTest(marker=marker):
                 for host in self.hosts[1::2]:
