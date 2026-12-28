@@ -11,6 +11,7 @@ import zipfile
 from .common import (OUTPUT, STORY, atomic, dumps, hashfile, members, read_json,
                      require, sha, utf16, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, typeb
+from .macros import Frame, MacroContext
 from .review import finalize
 from .sources import astrals, codepoint
 from .validation import check
@@ -59,9 +60,6 @@ def replay(payload, units=None):
     for group in (STORY, OUTPUT):
         for item in tb[group]:
             key = target(item, group)
-            errors = check(item["f"], item["t"], key[0])
-            require(item["f"] and not errors, "UNSAFE_TEXT",
-                    f"{key} 出现非法译文或空原文", 3, issues=errors)
             addresses[key].append(item)
     require(addresses, "EMPTY_OUTPUT", "可验证的译文为零，未生成空包", 3)
     lookup = defaultdict(list)
@@ -72,28 +70,45 @@ def replay(payload, units=None):
     for key, entries in addresses.items():
         entries.sort(key=lambda x: x["pos"])
         body = None
+        macros = None
         extra = []
         if units is not None:
             require(len(lookup[key]) == 1, "TARGET_COUNT", f"目标缺失或重复: {key}", 4)
             u = lookup[key][0]
             body = u["body"]
             extra = astrals(body)
+            if key[0] == "passage":
+                macros = MacroContext(body, key[1])
             require(u["host"] not in ("missing", "different"), "HOST_DRIFT",
                     f"宿主与源码无法精确对齐: {key}", 4)
         cursor, end, fragments, signature = 0, 0, [], []
+        deferred = 0
         for item in entries:
             pos, original = item["pos"], item["f"]
             require(pos >= end, "OVERLAP", f"同目标条目重叠: {key}", 4)
             end = pos + utf16(original)
             signature.append([pos, original, item["t"]])
+            frame = Frame()
             if body is not None:
                 start = codepoint(extra, pos)
                 require(start >= cursor and body.startswith(original, start),
                         "OFFSET_MISMATCH", f"{key} 的 UTF-16 位置 {pos} 未命中", 4)
                 fragments.extend((body[cursor:start], item["t"]))
                 cursor = start + len(original)
+                if macros:
+                    frame = macros.around(start, cursor)
+            errors = check(original, item["t"], key[0], frame=frame)
+            if body is None and key[0] == "passage" and errors == ["macro"]:
+                # A detached ZIP can prove literal structure only. Never use
+                # this branch to approve a translation or verify a project.
+                errors = check(original, item["t"], frame=Frame(passage=key[1], standalone=True))
+                deferred += 1
+            require(original and not errors, "UNSAFE_TEXT",
+                    f"{key} 出现非法译文或空原文", 3, issues=errors)
         token = sha(dumps(key))
         item = dict(count=len(entries), signature=sha(dumps(signature)), kind=key[0], name=key[1])
+        if deferred:
+            item["context_deferred"] = deferred
         if body is not None:
             fragments.append(body[cursor:])
             item.update(before=sha(body), after=sha("".join(fragments)))
@@ -185,6 +200,8 @@ def describe(candidate, base=None, units=None):
                   entries=sum(r["count"] for r in targets.values()),
                   probe=PROBE in boot.get("scriptFileList_earlyload", []),
                   replay="exact" if units is not None else "structure_only")
+    if units is None:
+        result["context_deferred"] = sum(t.get("context_deferred", 0) for t in targets.values())
     if base:
         result["shell"] = verify_shell(base, candidate)
     return result, targets
@@ -219,7 +236,7 @@ def build(cfg, args, result, data):
     require(cfg.mod, "MISSING_MOD", "构建需要 --mod 指向旧版明文 ModI18N ZIP")
     run = result["run"]
     review_hash = hashfile(args.review) if args.review else None
-    ledger, stats = finalize(run, data["rows"], data["refs"], args.review)
+    ledger, stats = finalize(run, data["rows"], data["refs"], args.review, units=data["units"])
     require(not args.review or hashfile(args.review) == review_hash, "REVIEW_CHANGED",
             "读取过程中审核表变化，请关闭编辑器保存后重跑", 3)
     require(not args.review or stats["review_actions"] or

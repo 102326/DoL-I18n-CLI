@@ -5,13 +5,18 @@ import re
 from collections import Counter
 from html.parser import HTMLParser
 
-from .audit import MACRO, STRING, VISIBLE, JS_PART
+from .audit import VISIBLE, JS_PART
+from .macros import Frame, LINK, MACRO, MacroContext, display_spans, link_label, literal_at
+from .sources import astrals, codepoint
 
 VARIABLE = re.compile(r"(?<![A-Za-z0-9])(?:[$_][a-zA-Z_]\w*(?:\.\w+|\[[^\]\n]*\])*)", re.ASCII)
 FORMAT = re.compile(r"\$\{[^{}]+\}|\{\{[^{}]+\}\}|\{(?:[0-9]+|[a-zA-Z_]\w*)(?::[^{}]+)?\}|"
                     r"%(?:\d+\$)?[+0-9.]*[dsifouxX]|\\(?:[nrtbfv'\"`\\]|x\w{2}|u\w{4})")
-LINK = re.compile(r"\[\[(.*?)\]\]")
 TAG = re.compile(r"</?[a-zA-Z][\w:-]*(?:\s+(?:[^'\"<>]|\"[^\"]*\"|'[^']*')*)?\s*/?>")
+EMBEDDED = re.compile(
+    rf"{MACRO.pattern}|{LINK.pattern}|{TAG.pattern}|(?a:{VARIABLE.pattern})|{FORMAT.pattern}"
+    r"|\\.|[\\<>\[\]\x60]|@@|/\*|\*/|/%|%/|&#\w+;"
+)
 
 
 class Structure(HTMLParser):
@@ -34,27 +39,59 @@ def _html(text):
 
 
 def _link(s):
-    body, _, setter = s.partition("][")
-    if "->" in body:
-        return ("->", body.rsplit("->", 1)[1], setter)
-    if "<-" in body:
-        return ("<-", body.split("<-", 1)[0], setter)
-    if "|" in body:
-        return ("|", body.rsplit("|", 1)[1], setter)
-    return ("direct", body, setter)
+    span = link_label(s)
+    return (s[:span[0]], s[span[1]:]) if span else (s,)
 
 
-def _macro(s):
-    head = s.split(maxsplit=1)[0] if s.strip() else ""
-    if head.lower() in ("link", "button", "linkreplace", "linkappend", "linkprepend",
-                        "option", "note", "dialog", "tooltip", "print", "=", "-"):
-        # Preserve program expressions and link destinations. A variable as first
-        # argument must not cause the next quoted (destination) string to be masked.
-        arg = s.lstrip()[len(head):].lstrip()
-        if STRING.match(arg):
-            s = STRING.sub(lambda m: m[1] + m[1], s, count=1)
-        s = LINK.sub("[[...]]", s)
-    return s
+def _label(value):
+    if "<<" in value and "<<" in MACRO.sub("", value):
+        return value
+    return bool(value.strip()), tuple(m[0] for m in EMBEDDED.finditer(value))
+
+
+def _fragment(original, translation, spans):
+    """Only the proven literals may change. Re-lex the quotes in the candidate."""
+    old, new = 0, 0
+    for start, end in spans:
+        fixed = original[old:start-1]
+        if not translation.startswith(fixed, new):
+            return False
+        token = literal_at(translation, new+len(fixed))
+        if not token or token[0][0] != original[start-1]:
+            return False
+        if _label(original[start:end]) != _label(token[0][1:-1]):
+            return False
+        old, new = end+1, token.end()
+    return original[old:] == translation[new:]
+
+
+def _macro(s, frame=Frame(), *, opening=False):
+    # Preserve markup, nested code and substitutions in their own output slot.
+    parts = []
+    pos = 0
+    for start, end in display_spans(s, passage=frame.passage, output=frame.output or frame.standalone,
+                                    opening=opening):
+        parts.extend((s[pos:start], _label(s[start:end])))
+        pos = end
+    return (*parts, s[pos:])
+
+
+def _macros(text, frame):
+    result = []
+    pos = 0
+    for m in MACRO.finditer(text):
+        if "<<" in text[pos:m.start()]:
+            # A nested icon can be the first complete tag on a stepper's
+            # opening line. Inspect the entire outer tail below.
+            break
+        result.append(_macro(m[1], frame))
+        pos = m.end()
+    if "<<" in text[pos:]:
+        if not frame.standalone:
+            return text
+        tail = text[pos:].partition("<<")[2]
+        result.append(("open", _macro(tail, frame, opening=True)))
+    return result
 
 
 def _script(s):
@@ -62,7 +99,28 @@ def _script(s):
     return JS_PART.sub(lambda m: m["quote"]*2 if m["quote"] else m.group(), s)
 
 
-def check(original, translation, kind="passage"):
+class PassageChecks:
+    """One index per passage. Never trust a CSV or package to declare its own context."""
+
+    def __init__(self, bodies):
+        self.bodies = dict(bodies)
+        self.indices = {}
+
+    def check(self, row, value):
+        frame = Frame()
+        name = row["name"]
+        if row["kind"] == "passage" and row["pos"] >= 0 and name in self.bodies:
+            if name not in self.indices:
+                body = self.bodies[name]
+                self.indices[name] = MacroContext(body, name), astrals(body)
+            macros, extra = self.indices[name]
+            start = codepoint(extra, row["pos"])
+            if start >= 0 and macros.body.startswith(row["original"], start):
+                frame = macros.around(start, start + len(row["original"]))
+        return check(row["original"], value, row["kind"], frame=frame)
+
+
+def check(original, translation, kind="passage", *, frame=Frame()):
     if not isinstance(translation, str) or not translation.strip():
         return ["empty"]
     if original.strip() == translation.strip():
@@ -76,7 +134,13 @@ def check(original, translation, kind="passage"):
     if kind in ("js", "css"):
         if _script(original) != _script(translation):
             errors.append("script_structure")
-    if [_macro(m) for m in MACRO.findall(original)] != [_macro(m) for m in MACRO.findall(translation)]:
+    left, right = frame.left, frame.right
+    if left or right:
+        original = left + original + right
+        translation = left + translation + right
+    same_macros = (_fragment(original, translation, frame.literals) if frame.literals is not None
+                   else _macros(original, frame) == _macros(translation, frame))
+    if not same_macros:
         errors.append("macro")
     if [_link(m) for m in LINK.findall(original)] != [_link(m) for m in LINK.findall(translation)]:
         errors.append("link_target")

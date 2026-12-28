@@ -4,13 +4,12 @@ from __future__ import annotations
 import re
 from html.parser import HTMLParser
 
+from .macros import MACRO, display_spans
+
 VISIBLE = {"title", "placeholder", "alt", "aria-label", "aria-description", "data-label"}
 DISPLAY = re.compile(r"\b(?:textContent|innerText|innerHTML|outerHTML|title|hint|description|"
                      r"placeholder|alt|message|label|return|alert|confirm|prompt|append|"
                      r"createTextNode|insertAdjacentHTML|text|aria-label)\b", re.I)
-MACRO = re.compile(r"<<(.*?)>>")
-DISPLAY_MACRO = re.compile(r"^(?:link\w*|button|textbox|option|label|note|dialog|print|=|-|"
-                           r"radio\w*|cycle|tooltip|numberbox|capturetext)(?:\s|$)", re.I)
 STRING = re.compile(r"""(["'`])((?:\\.|(?!\1)[^\\])*)\1""")
 LETTERS = re.compile(r"[a-zA-Z\u3400-\u9fff]")
 COMMENT = re.compile(r"<!--.*?-->|/\*.*?\*/|/%.*?%/|<style\b[^>]*>.*?</style\s*>", re.I | re.S)
@@ -80,7 +79,7 @@ def audit_unit(unit):
         else:
             for m in MACRO.finditer(line):
                 code = m.group(1).strip()
-                if DISPLAY_MACRO.search(code) and STRING.search(code):
+                if display_spans(code, passage=unit.name):
                     signals.add("macro_label")
                 elif STRING.search(code) and re.match(r"(set|run)\s+", code):
                     signals.add("macro_candidate")

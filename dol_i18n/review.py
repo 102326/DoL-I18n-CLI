@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from .common import (Problem, read_lines, require, safe_cell, utf16, write_csv,
                      write_lines)
 from .matching import account
-from .validation import check
+from .validation import PassageChecks
 
 FIELDS = ("run", "id", "action", "translation", "path", "name", "line", "original",
           "previous", "candidates", "issues", "before_context", "after_context")
@@ -95,7 +95,7 @@ def check_preview(item, reference, csv_file):
                 f"{item['id']} 的 {field} 已被改动", 3)
 
 
-def apply(run, rows, refs, path):
+def apply(run, rows, refs, path, checks):
     by_id = {row["id"]: row for row in rows}
     by_ref = {ref["id"]: ref for ref in refs}
     retired = set()
@@ -147,7 +147,7 @@ def apply(run, rows, refs, path):
         elif action == "approve":
             require(not HARD.intersection(row["issues"]), "TARGET_UNSAFE",
                     f"{key} 存在定位冲突，无法批准", 3)
-            errors = check(row["original"], value, row["kind"])
+            errors = checks.check(row, value)
             require(not errors, "TRANSLATION_INVALID",
                     f"{key} 译文校验失败: {', '.join(errors)}", 3, issues=errors)
             row.update(translation=value, decision="approved")
@@ -156,12 +156,15 @@ def apply(run, rows, refs, path):
     return retired
 
 
-def finalize(run, rows, refs, path=None):
-    retired = apply(run, rows, refs, path)
+def finalize(run, rows, refs, path=None, *, units, history=False):
+    checks = PassageChecks((u["name"], u["body"]) for u in units if u["kind"] == "passage")
+    retired = apply(run, rows, refs, path, checks)
     selected = defaultdict(list)
     for r in rows:
         if r["translation"]:
-            errors = check(r["original"], r["translation"], r["kind"])
+            # Suggestions only use explicit old approvals. An unrelated auto
+            # decision from a superseded rule set must not block that import.
+            errors = [] if history and r["decision"] == "auto" else checks.check(r, r["translation"])
             require(not errors and r["pos"] >= 0, "TRANSLATION_INVALID",
                     f"{r['id']} 未通过结构或位置校验", 3, issues=errors)
             selected[r["kind"], r["name"]].append(r)

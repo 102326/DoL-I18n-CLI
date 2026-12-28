@@ -87,6 +87,18 @@ class ReviewHistory(unittest.TestCase):
         source.write_bytes(source.read_bytes()+b"\n")
         self.assertEqual(self.cli("review", "--from-review", self.form, code=3)["code"], "BAD_CACHE")
 
+    def test_prior_label_cannot_be_suggested_as_a_program_key(self):
+        self.path.write_bytes(self.path.read_bytes().replace(
+            b":: FileAction\n  Open", b":: FileAction\n<<run choose(\n  Open\n)>>"))
+        result = self.cli("review", "--from-review", self.form)["suggestions"]
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["excluded"], {"unsafe": 1})
+
+    def test_prior_macro_context_is_verified(self):
+        source = Path(self.first["folder"])/"units.jsonl"
+        source.write_bytes(source.read_bytes()+b"\n")
+        self.assertEqual(self.cli("review", "--from-review", self.form, code=3)["code"], "BAD_CACHE")
+
     def test_partial_review_resume_is_explicit(self):
         (self.cfg.new/"version").write_bytes(b"2.0.0")
         status = self.cli("review", "--review", self.form)

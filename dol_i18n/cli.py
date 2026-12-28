@@ -148,7 +148,7 @@ def dispatch(args, event):
         require(not args.from_workspace or args.from_review, "HISTORY_INPUT",
                 "--from-workspace 需搭配 --from-review")
     validation = name in ("validate", "review") or (name == "run" and args.review)
-    need = ("rows","refs","units") if is_build else ("rows","refs") if validation else (
+    need = ("rows","refs","units") if is_build or validation else (
         ("units",) if name == "verify" else ())
     result, data = execute(cfg, args, event, need)
     if is_build:
@@ -159,12 +159,12 @@ def dispatch(args, event):
         if name == "review" and args.pilot:
             from .prepare import pilot_path
             args.review = pilot_path(cfg.output, result["run"])
-        _, stats = finalize(result["run"], data["rows"], data["refs"], args.review)
+        _, stats = finalize(result["run"], data["rows"], data["refs"], args.review, units=data["units"])
         result["validation"] = stats
         if name == "review" and args.from_review:
             from .history import suggest
             result["suggestions"] = suggest(cfg, result, data["rows"], args.from_review,
-                                            args.from_workspace, args.dry_run)
+                                            args.from_workspace, args.dry_run, units=data["units"])
     elif name == "verify":
         event("verify")
         if args.prepared:

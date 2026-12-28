@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 from .common import dumps, sha, require, utf16
 from .sources import codepoint
-from .validation import check
+from .validation import PassageChecks
 
 
 def identity(row):
@@ -254,6 +254,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                 candidates[candidate["id"]].append(ref)
         ref["reason"] = reason or ""
     nontext = {(a["path"], a["line"]) for a in after.audit if a["state"] == "possible_nontext"}
+    checks = PassageChecks((u.name, u.body) for u in after.units if u.kind == "passage")
     results = []
     for row in new.by_id.values():
         uid = row["id"]
@@ -299,7 +300,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
             if prior and ref.get("old_id") == prior["id"]:
                 ref["new_id"] = uid
         if len(variants) == 1:
-            issues.extend(check(row["original"], variants[0], row["kind"]))
+            issues.extend(checks.check(row, variants[0]))
         if state == "same" and "context_changed" in issues:
             state = "context_changed"
         result = dict(row, state=state, issues=sorted(set(issues)),

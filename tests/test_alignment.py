@@ -128,6 +128,260 @@ class Alignment(unittest.TestCase):
         self.assertEqual(sum(r["line"]==7 for r in data["rows"]),1)
         self.assertTrue(all(not r["translation"] for r in data["rows"]))
 
+    def test_menu_title_reaches_auto_but_selection_key_does_not(self):
+        label = '<<startOptionsComplexityButton "Basic" "default">>'
+        tab = '<<subsectionSettingsTabButton "Music" "music">>'
+        self.source(":: Desk\n"+label+"\n"+tab+"\n")
+        refs = references([dict(f=label, t=label.replace("Basic", "基础"), pos=0, pN="Desk"),
+                           dict(f=tab, t=tab.replace("music", "音乐"), pos=len(label)+1, pN="Desk")])
+        rows, _ = compare(self.corpus(self.old), self.corpus(self.new), refs)
+        self.assertEqual([(r["decision"], r["issues"]) for r in rows],
+                         [("auto", []), ("review", ["macro"])])
+
+    def test_macro_display_slots(self):
+        for original, translated in [
+            ('<<settingsTabButton "View" "view">>', '<<settingsTabButton "显示" "view">>'),
+            ('<<insufficientStat "skill" "to enter" "blue">>', '<<insufficientStat "skill" "进入" "blue">>'),
+            ('<<numberStepper "Width" $size "width">>', '<<numberStepper "宽度" $size "width">>'),
+            ('<<option "Light" "day" selected>>', '<<option "浅色" "day" selected>>'),
+            ('<<print either("Yes", "No")>>', '<<print either("是", "否")>>'),
+            ('<<print either(`Yes`, `No`, )>>', '<<print either(`是`, `否`, )>>'),
+            ('<<print ["Yes", "No"][random(0,1)]>>', '<<print ["是", "否"][random(0,1)]>>'),
+            ('<<= ($mode is "day" ? "Light" : "Dark")>>', '<<= ($mode is "day" ? "浅色" : "深色")>>'),
+            ('<<= ready("key") ? "Go" : _n > 0 ? "Wait" : "End">>',
+             '<<= ready("key") ? "走" : _n > 0 ? "等" : "完">>'),
+            ('<<print "Time: " + $hour + " h">>', '<<print "时间: " + $hour + " 时">>'),
+            ('<<link `_open ? "Hide" : "Show"`>>', '<<link `_open ? "隐藏" : "显示"`>>'),
+            ("<<- _n gt 1 ? 'Boxes' : 'Box'>>", "<<- _n gt 1 ? '箱子' : '箱子'>>"),
+            ('<<link [[Read <<icon>> here|Book][$read = true]]>>',
+             '<<link [[在这里阅读 <<icon>>|Book][$read = true]]>>'),
+            ('<<button "Open <<icon>>" "Desk">>', '<<button "打开 <<icon>>" "Desk">>'),
+            ('<<print "A >> B">>', '<<print "甲 >> 乙">>'),
+        ]:
+            with self.subTest(original=original):
+                self.assertEqual(check(original, translated), [])
+
+    def test_macro_execution_arguments_stay_locked(self):
+        for original, changed in [
+            ('<<option "red">>', '<<option "红">>'),
+            ('<<option "red" selected>>', '<<option "红" selected>>'),
+            ('<<option "red" "selected">>', '<<option "红" "selected">>'),
+            ('<<option "Red" "red">>', '<<option "红" "红">>'),
+            ('<<insufficientStat "skill" "go">>', '<<insufficientStat "技能" "前进">>'),
+            ('<<skill_difficulty $n "Dance" 1 4>>', '<<skill_difficulty $n "舞蹈" 1 4>>'),
+            ('<<pluralise $n "box">>', '<<pluralise $n "箱">>'),
+            ('<<set _text_output to "day">>', '<<set _text_output to "白天">>'),
+            ('<<set setup.tips.general to [get("key")]>>', '<<set setup.tips.general to [get("键")]>>'),
+            ('<<set setup.tips.general to ["Go"]>>', '<<set setup.tips.other to ["走"]>>'),
+            ('<<run select("key")>>', '<<run select("键")>>'),
+            ('<<other "Mode">>', '<<other "模式">>'),
+            ('<<He>>', '<<he>>'),
+            ('<<print ready("key") ? "Go" : "No">>', '<<print ready("键") ? "走" : "否">>'),
+            ('<<print save($x ? "key" : "id")>>', '<<print save($x ? "键" : "编号")>>'),
+            ('<<print "word" + $value is "result">>', '<<print "词" + $value is "结果">>'),
+            ('<<link `_kind is "key" ? "Go" : "No"`>>', '<<link `_kind is "键" ? "走" : "否"`>>'),
+            ('<<if $x is "key">>Go<</if>>', '<<if $x is "键">>走<</if>>'),
+            ('<<print "key" is $mode ? "OK" : "No">>', '<<print "键" is $mode ? "好" : "否">>'),
+            ('<<print choose("key")>>', '<<print choose("键")>>'),
+            ('<<= $kind to $mode ? "day" : "night">>', '<<= $kind to $mode ? "昼" : "夜">>'),
+            ('<<print ["A","B"][random(0,1)]>>', '<<print ["甲","乙"][random(1,1)]>>'),
+            ('<<print either(`A`,`B`)>>', '<<print either(`甲`,`${x()}`)>>'),
+            ('<<print `${a()}`>>', '<<print `${b()}`>>'),
+            ('<<= either("A", $map["B"])>>', '<<= either("甲", $map["乙"])>>'),
+            ('<<= $mode = $light ? "day" : "night">>', '<<= $mode = $light ? "昼" : "夜">>'),
+            ('<<link `getLabel("red")` "Book">>', '<<link `getLabel("红")` "Book">>'),
+            ('<<link [[Go <<icon>>|Book]]>>', '<<link [[去 <<icon>>|Shop]]>>'),
+            ('<<link [[Go <<icon>>|Book]]>>', '<<link [[去 <<run f()>>|Book]]>>'),
+            ('<<link [[setup.name()|Book]]>>', '<<link [[setup.save()|Book]]>>'),
+            ('<<link [[Read|Book]]>>', '<<link [[reset()|Book]]>>'),
+            ('<<link [[`A`|Book]]>>', '<<link [[`B`|Book]]>>'),
+            ('<<link [[Go|Book][$read = true]]>>', '<<link [[去|Book][$read = false]]>>'),
+            ('<<link "Open" "Book">>', '<<link "<img src=x>" "Book">>'),
+            ('<<link "Go>>" "Book">>', '<<link "去>>" "Shop">>'),
+            ('<<button "Press', '<<button "点击'),
+            ('<<print either("$a","$b")>>', '<<print either("$b","$a")>>'),
+        ]:
+            with self.subTest(original=original):
+                self.assertIn("macro", check(original, changed))
+
+    def test_macro_context_across_lines_and_partial_typeb_records(self):
+        from dol_i18n.review import finalize
+        body = ('📚\n<<print either(\n"Left",\n"Right")>>\n'
+                '<<set $state to {\nkey: "mode",\nvalue: "auto"\n}>>\n'
+                '<<run change(\n"mode")>>\n<<link "Desk" "File">>')
+        self.source(":: Desk\n"+body+"\n")
+        unit = dict(kind="passage", name="Desk", body=body, host="exact")
+        pairs = [('"Left",', '"左",'), ('"Right")>>', '"右")>>'),
+                 ('key: "mode",', 'key: "模式",'), ('value: "auto"', 'value: "auto", enabled: true'),
+                 ('"mode")>>', '"模式")>>'), ("File", "文件")]
+        records = [dict(f=f, t=t, pos=utf16(body[:body.index(f)]), pN="Desk") for f, t in pairs]
+        refs = references(records)
+        rows, _ = compare(self.corpus(self.old), self.corpus(self.new), refs)
+        by_text = {row["original"]:row for row in rows}
+        for i, (f,t) in enumerate(pairs):
+            with self.subTest(f=f):
+                row = by_text[f]
+                payload = {"typeB":{STORY:[records[i]], OUTPUT:[]}}
+                if i < 2:
+                    self.assertEqual(row["decision"], "auto")
+                    replay(payload, [unit])
+                    continue
+                self.assertIn("macro", row["issues"])
+                path = self.root/"review.jsonl"
+                path.write_text(json.dumps(dict(run="r", id=row["id"], action="accept"))+"\n",
+                                encoding="utf8")
+                with self.assertRaises(Problem) as err:
+                    finalize("r", rows, refs, path, units=[unit])
+                self.assertEqual(err.exception.code, "TRANSLATION_INVALID")
+                with self.assertRaises(Problem) as err:
+                    replay(payload, [unit])
+                self.assertEqual(err.exception.code, "UNSAFE_TEXT")
+
+    def test_macro_matrix_is_not_a_wiki_link(self):
+        from dol_i18n.validation import PassageChecks
+        for fragment in ('[["start"],\n["mode"]]', '[[1, 2].random(), $x],\n["mode"]'):
+            body = '<<set _rules to '+fragment+'>>'
+            record = dict(name="Desk", kind="passage", pos=body.index("mode"), original="mode")
+            checks = PassageChecks([("Desk", body)])
+            self.assertIn("macro", checks.check(record, "模式"))
+
+    def test_macro_widget_local_output_requires_a_display_consumer(self):
+        item = '<<set _text_output to "Open">>'
+        for consumer, allowed in [
+            ('<<print _text_output>>', True),
+            ('<<print _text_output>><<if _text_output is "Open">><</if>>', False),
+            ('<<print _text_output>><<run use(T.text_output)>>', False),
+            ('<<goto _text_output>>', False),
+            ('<<print _text_output>><<custom>>', False),
+            ('', False),
+        ]:
+            with self.subTest(consumer=consumer):
+                prefix = '<<widget "message">>\n'
+                body = prefix + item + "\n" + consumer + "\n<</widget>>"
+                self.source(":: Desk [widget]\n"+body+"\n")
+                record = dict(f=item, t=item.replace("Open", "打开"), pos=len(prefix), pN="Desk")
+                rows, _ = compare(self.corpus(self.old), self.corpus(self.new), references([record]))
+                row = next(r for r in rows if r["original"] == item)
+                self.assertEqual(row["decision"], "auto" if allowed else "review")
+                if allowed:
+                    replay({"typeB":{STORY:[record], OUTPUT:[]}},
+                           [dict(kind="passage", name="Desk", body=body, host="exact")])
+
+    def test_macro_slider_return_is_not_a_setter(self):
+        source = ('<<numberslider "$brightness" $brightness 0 100 10 {\n'
+                  'onInputChange: v => {\nreturn "key";\n},\n'
+                  'value: v => {\nif (v === 0) {\nreturn "Dark";\n}\n'
+                  'return `Brightness: ${v}%`;\n}\n}>>')
+        self.assertFalse(check(source, source.replace('Dark', '暗').replace('Brightness', '亮度')))
+        for old, new in [('key', '键'), ('${v}', '${v+1}'), ('value:', 'setter:'), ('Dark', '暗"; f(); "'),
+                         ('return "Dark";', 'return id("暗");')]:
+            self.assertIn("macro", check(source, source.replace(old, new)))
+        nested = source.replace('return "Dark";', 'run(() => {\nreturn "Dark";\n});')
+        self.assertIn("macro", check(nested, nested.replace('Dark', '暗')))
+
+    def test_standalone_macro_shapes_defer_only_context_to_project(self):
+        def payload(f, t):
+            return {"typeB":{STORY:[dict(f=f, t=t, pos=0, pN="Desk")], OUTPUT:[]}}
+        for line in ['<<numberStepper "Open" $n {', '<<numberStepper "<<icon>> Open" $n "id" {',
+                     '<<print either("Open",', '<<set _text_output to "Open">>']:
+            data = payload(line, line.replace("Open", "打开"))
+            self.assertEqual(next(iter(replay(data).values()))["context_deferred"], 1)
+            with self.assertRaises(Problem):
+                replay(data, [dict(kind="passage", name="Desk", body=line, host="exact")])
+        for line in ['<<run save("Open")>>', '<<set $mode to "Open">>', '<<button "Open',
+                     '<<print choose("Open",', '<<numberStepper "Title" "Open" {',
+                     '<<numberStepper "<<icon Open>> Title" $n "id" {']:
+            with self.assertRaises(Problem):
+                replay(payload(line, line.replace("Open", "打开")))
+
+    def test_slider_conditional_outputs_keep_the_comparison_and_callbacks(self):
+        display = 'return v > 50\n? `${v}% light`\n: `${100 - v}% dark`'
+        source = ('<<numberslider "$size" $size 0 100 1 {\nvalue: v => {\n'
+                  'if (v === 50) {\nreturn "Even"\n}\n'+display+'\n}\n}>>')
+        labels = source.replace("light", "浅色").replace("dark", "深色").replace("Even", "均匀")
+        self.assertFalse(check(source, labels))
+        for old, new in [('v > 50', 'v > 60'), ('100 - v', 'v'), ('"均匀"', '"均匀" + key')]:
+            self.assertIn(old, labels)
+            self.assertIn("macro", check(source, labels.replace(old, new)))
+        for name in ["onInputChange", "onMouseUp"]:
+            self.assertIn("macro", check(source.replace("value:", name+":"),
+                                         labels.replace("value:", name+":")))
+        for expr in ['return keyOf("light");', 'return "light"\n+ key;',
+                     'return v > 50 ? "light" : "dark"\n+ suffix;']:
+            body = source.replace(display, expr)
+            self.assertIn("macro", check(body, body.replace("light", "浅色")))
+
+    def test_display_temporary_keeps_condition_and_consumers(self):
+        from dol_i18n.validation import PassageChecks
+        item = '<<set _text_output to ($mode is "day" ? "Light" : "Dark")>>'
+        head = '<<widget "message">>\n'
+        good = item.replace("Light", "浅色")
+        for consumer in ["<<print _text_output>>", "<<print _text_output>><<run act(_text_output)>>"]:
+            checks = PassageChecks([("Desk", head+item+"\n"+consumer+"\n<</widget>>")])
+            row = dict(name="Desk", kind="passage", pos=len(head), original=item)
+            self.assertEqual(checks.check(row, good), [] if "run" not in consumer else ["macro"])
+            self.assertIn("macro", checks.check(row, good.replace("day", "昼")))
+        self.assertIn("macro", check(item, good))
+
+    def test_social_state_description_is_not_a_threshold_or_colour(self):
+        from dol_i18n.validation import PassageChecks
+        head = '<<set _teacherRepConfig = { currentValue: $value, preText: "Mood ", states: ['
+        row = '{ requiredValue: 10, color: "red", description: "High", postText: " today" },'
+        for wrap in ["%s", "{ requiredValue: 5, secondaryStates: [\n%s\n] },"]:
+            body = head+"\n"+(wrap % row)+"\n]}>>"
+            for name in ["Social", "Other"]:
+                checks = PassageChecks([(name, body)])
+                for orig, old, new in [(head, "Mood", "心情"), (row, "High", "高"), (row, "today", "今天"),
+                                       (row, "red", "红"), (row, "10", "20"), (head, "preText", "label")]:
+                    line = dict(kind="passage", name=name, pos=body.index(orig), original=orig)
+                    allowed = name == "Social" and old in ("Mood", "High", "today")
+                    self.assertEqual(checks.check(line, orig.replace(old, new)),
+                                     [] if allowed else ["macro"], (name, old))
+            for bad in [body.replace("teacherRep", "other"), body.replace("states:", "actions:"),
+                        body.replace("10,", 'get("key"),'), body.replace("color:", "index:")]:
+                checks = PassageChecks([("Social", bad)])
+                line = dict(kind="passage", name="Social", pos=bad.index("High"), original="High")
+                self.assertIn("macro", checks.check(line, "高"))
+        dynamic = head.replace('"Mood "', '`${$mode ? "day" : "night"}`')+"\n"+row+"\n]}>>"
+        checks = PassageChecks([("Social", dynamic)])
+        for original, translated, expected in [('day', '白天', ['macro']), ('High', '高', [])]:
+            line = dict(name="Social", kind="passage", pos=dynamic.index(original), original=original)
+            self.assertEqual(checks.check(line, translated), expected)
+        payload = {"typeB":{STORY:[dict(f=head, t=head.replace("Mood", "心情"), pos=0, pN="Social")],
+                            OUTPUT:[]}}
+        self.assertEqual(next(iter(replay(payload).values()))["context_deferred"], 1)
+        with self.assertRaises(Problem):
+            replay(payload, [dict(kind="passage", name="Social", body=head+"\nrun()]}>>", host="exact")])
+
+    def test_macro_record_fields_are_scoped_to_their_consumers(self):
+        from dol_i18n.validation import PassageChecks
+        tips = '<<set setup.tips.general to ["Go", "Stop"]>>'
+        for name in ("Widgets Tips", "Other"):
+            checks = PassageChecks([(name, tips)])
+            row = dict(name=name, kind="passage", pos=0, original=tips)
+            self.assertEqual(checks.check(row, tips.replace("Go", "走")), [] if name=="Widgets Tips" else ["macro"])
+            self.assertIn("macro", checks.check(row, tips.replace("general", "keys")))
+            self.assertIn("macro", checks.check(row, tips.replace('"Go"', 'cmd("go")')))
+        for name, key, field, allowed in [
+            ("Traits", "_traitLists", "title", True),
+            ("Traits", "_traitLists", "colour", False),
+            ("Traits", "_other", "title", False),
+            ("Other", "_traitLists", "title", False),
+            ("MuseumAntiques", "_museumAntiqueText", "journal", True),
+            ("MuseumAntiques", "_museumAntiqueText", "name", False),
+            ("Widgets variablesStatic", "setup.hopelessCycleChallenges", "desc1", True),
+            ("Widgets variablesStatic", "setup.hopelessCycleChallenges", "key", False),
+        ]:
+            with self.subTest(name=name, field=field):
+                line = field+': "Entry",'
+                container = '{\n"key": {\n'+line+'\n}\n}' if key=="_museumAntiqueText" else '[\n{\n'+line+'\n}\n]'
+                body = "<<set "+key+" to "+container+">>"
+                checks = PassageChecks([(name, body)])
+                row = dict(name=name, kind="passage", pos=body.index(line), original=line)
+                self.assertEqual(checks.check(row, line.replace("Entry", "条目")), [] if allowed else ["macro"])
+                self.assertIn("macro", checks.check(row, line+' other: "字",'))
+                self.assertIn("macro", checks.check(row, 'other: "字",'))
+
     def test_two_basename_js_vs_two_passages(self):
         self.source(":: A\nOpen\n",name="a/menu.twee")
         self.source(":: B\nOpen\n",name="b/menu.twee")

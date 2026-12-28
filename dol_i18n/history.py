@@ -10,6 +10,7 @@ from .common import (hashfile, read_json, read_lines, require, safe_cell,
 from .matching import identity
 from .pipeline import checked
 from .review import HARD, decisions, finalize
+from .validation import PassageChecks
 
 FIELDS = ("path", "kind", "name", "line", "original", "suggestion", "context_changed",
           "candidate_conflict", "source_version", "target_version", "source_id", "target_id",
@@ -32,21 +33,22 @@ def _previous(path, workspace, current):
     require((folder/"manifest.json").is_file(), "HISTORY_MISSING",
             "找不到旧批次。请用 --from-workspace 指定包含 runs 的旧输出目录", 3)
     # Old P0 runs predate groups.jsonl. Verify every file that this operation uses.
-    checked(folder, run, required=("rows.jsonl", "refs.jsonl", "summary.json"))
+    checked(folder, run, required=("rows.jsonl", "refs.jsonl", "units.jsonl", "summary.json"))
     version = read_json(folder/"manifest.json")["state"]["sources"]["new"]["version"]
     rows = list(read_lines(folder/"rows.jsonl"))
     refs = list(read_lines(folder/"refs.jsonl"))
-    finalize(run, rows, refs, path)
+    finalize(run, rows, refs, path, units=read_lines(folder/"units.jsonl"), history=True)
     require(hashfile(path) == digest, "REVIEW_CHANGED", "旧审核表在读取过程中发生变化", 3)
     return run, version, rows, digest
 
 
-def suggest(cfg, result, current, path, workspace, dry_run):
+def suggest(cfg, result, current, path, workspace, dry_run, *, units):
     path = path.resolve()
     if not workspace:
         workspace = path.parent.parent if path.parent.name == "review" else cfg.output
     run, version, prior, digest = _previous(path, Path(workspace), result["run"])
     counts = Counter(identity(r) for r in prior)
+    checks = PassageChecks((u["name"], u["body"]) for u in units if u["kind"] == "passage")
     targets = defaultdict(list)
     for row in current:
         targets[identity(row)].append(row)
@@ -64,7 +66,8 @@ def suggest(cfg, result, current, path, workspace, dry_run):
             excluded["ambiguous"] += 1
             continue
         row = matches[0]
-        if HARD.intersection(row["issues"]) or HARD.intersection(old["issues"]):
+        if (HARD.intersection(row["issues"]) or HARD.intersection(old["issues"])
+                or checks.check(row, old["translation"])):
             excluded["unsafe"] += 1
             continue
         if row["decision"] != "review":
