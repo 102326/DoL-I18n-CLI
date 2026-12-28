@@ -20,7 +20,17 @@
   }
   async function report() {
     await pending;
-    return JSON.parse(JSON.stringify(state));
+    // The normal ModLoader cache is empty *during* earlyload. Read final order at export.
+    const observation = JSON.parse(JSON.stringify(state));
+    try {
+      observation.order = Array.from(w.modUtils.getModListNameNoAlias(), name => {
+        const mod = w.modUtils.getMod(name);
+        return {name, version:String(mod?.version ?? mod?.bootJson?.version ?? "")};
+      });
+      if (!observation.version && observation.phase === "replaced")
+        observation.version = observation.order.find(m => m.name === "ModI18N")?.version || "";
+    } catch { observation.errors.push("mod_order_unavailable"); }
+    return observation;
   }
   w.dolI18nProbe = Object.freeze({
     report,
@@ -36,12 +46,9 @@
   });
   function describe() {
     try {
-      state.order = Array.from(w.modUtils.getModListNameNoAlias(), name => {
-        const mod = w.modUtils.getMod(name);
-        return {name, version:String(mod?.version ?? mod?.bootJson?.version ?? "")};
-      });
-      state.version = state.order.find(m => m.name === "ModI18N")?.version || "";
-    } catch { fail("mod_order_unavailable"); }
+      const now = w.modSC2DataManager?.getModLoader?.()?.getModByNameOne?.("ModI18N")?.mod;
+      state.version = String(now?.version ?? now?.bootJson?.version ?? "");
+    } catch { /* final order is collected at export */ }
     try {
       const s = w.modSC2DataManager.getSC2DataInfoCache().passageDataItems.map.get("Version")?.content;
       state.game = s?.match(/"[vV](\d+(?:\.\w+)+)"/)?.[1] || "";

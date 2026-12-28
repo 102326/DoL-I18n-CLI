@@ -42,13 +42,14 @@ async function test({probe, dictionary, units, version, mode, game}) {
   };
   const original = runtime.startReplace;
   const getCache = runtime.I18NGetFromIDB;
+  let loading=true;
   const window = {
     modI18N:mode==="unsupported" ? {} : runtime,
     modUtils:{
-      getModListNameNoAlias:()=>mode==="duplicate"?["ModI18N","ModI18N"]:["ModI18N"],
+      getModListNameNoAlias:()=>loading ? [] : mode==="duplicate"?["ModI18N","ModI18N"]:["ModI18N"],
       getMod:()=>({version})
     },
-    modSC2DataManager:{getSC2DataInfoCache:()=>({
+    modSC2DataManager:{getModLoader:()=>({getModByNameOne:()=>({mod:{version:mode==="swapped"?"wrong":version}})}),getSC2DataInfoCache:()=>({
       passageDataItems:{map:new Map([["Version",{content:'"v'+game+'"'}]])}
     })}
   };
@@ -63,6 +64,7 @@ async function test({probe, dictionary, units, version, mode, game}) {
     assert.equal(matcher.replaceInputStoryScript,replace);
     assert.equal(matcher.replaceJs,replace);
   }
+  loading=false;
   return window.dolI18nProbe.report();
 }
 test(JSON.parse(fs.readFileSync(0, "utf8"))).then(

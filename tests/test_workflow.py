@@ -155,7 +155,7 @@ class Workflow(unittest.TestCase):
             script=z.read(PROBE).decode()
         boot,payload=inspect_mod(probe)
         units=list(read_lines(Path(res["folder"])/"units.jsonl"))
-        for mode in ("cold","hot","skip","drift","stale","throw","unsupported","duplicate"):
+        for mode in ("cold","hot","skip","drift","stale","throw","unsupported","duplicate","swapped"):
             with self.subTest(mode=mode):
                 request=dict(probe=script,dictionary=payload,units=units,version=boot["version"],
                              game="2.0.0",mode=mode)
