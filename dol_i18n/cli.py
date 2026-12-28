@@ -1,0 +1,191 @@
+"""The CLI is the single entry for humans, shell scripts and agents."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+from . import __version__
+from .common import (Problem, SCHEMA, dumps, hashfile, read_json, require, write_json)
+from .config import KEYS, project
+from .demo import demo
+from .pack import build, describe
+from .pipeline import doctor, execute
+from .review import finalize
+
+COMMANDS = {
+    "init": "新建项目配置，不覆盖已有配置",
+    "doctor": "检查输入、版本、底库和原包",
+    "run": "静态提取、对账和漏抓审计，可追加 --build",
+    "extract": "生成或复用按文件及段落定位的提取记录",
+    "compare": "生成变更分类、旧译去向和审核表",
+    "audit": "查看独立漏抓检查结果",
+    "validate": "校验审核决定和待合并译文",
+    "build": "换壳并重新读取校验，可追加 --trial 或 --probe",
+    "verify": "检查已有包，可对照浏览器诊断 JSON",
+    "report": "查看本批次摘要及报告文件",
+    "demo": "在新目录运行 50 条自造中性样例",
+}
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Problem("ARGUMENT", message)
+
+
+def global_options(p, suppress=False):
+    options = {"default":argparse.SUPPRESS} if suppress else {}
+    p.add_argument("-c", "--config", metavar="PATH", help="默认 ./dol-i18n.json", **options)
+    p.add_argument("--json", action="store_true", help="stdout 只输出一个 JSON 对象", **options)
+    p.add_argument("--events", action="store_true", help="stderr 输出 JSONL 进度", **options)
+
+
+def parser():
+    p = Parser(prog="dol-i18n", description="增量汉化离线对账、审核和 ModI18N 验证",
+               epilog="初次使用  dol-i18n demo ./neutral-test")
+    global_options(p)
+    p.add_argument("--version", action="version", version=__version__)
+    subs = p.add_subparsers(dest="command", required=True)
+    for name, help_text in COMMANDS.items():
+        sub = subs.add_parser(name, help=help_text, description=help_text)
+        global_options(sub, True)
+        if name == "demo":
+            sub.add_argument("directory", type=Path, nargs="?", default=Path("neutral-test"))
+            continue
+        for key in KEYS:
+            sub.add_argument("--"+key.replace("_", "-"), metavar=key.upper())
+        sub.add_argument("--dry-run", action="store_true", help="运行分析但不落盘")
+        if name in ("init", "doctor"):
+            continue
+        cache = sub.add_mutually_exclusive_group()
+        cache.add_argument("--no-cache", action="store_true", help="重新生成分析结果")
+        cache.add_argument("--resume", action="store_true", help="复用指纹一致的已完成分析（默认）")
+        if name in ("run", "build", "validate"):
+            sub.add_argument("--review", type=Path, help="显式导入审核表 CSV/JSONL")
+        if name == "run":
+            sub.add_argument("--build", action="store_true", help="静态流程后构建及校验")
+        if name in ("build", "run"):
+            sub.add_argument("--trial", action="store_true", help="允许未完成的试验包，记录隔离项")
+            sub.add_argument("--probe", action="store_true", help="额外生成可观测诊断副本")
+        if name == "verify":
+            sub.add_argument("--package", type=Path, required=True, help="待验证的输出 ZIP")
+            sub.add_argument("--runtime", type=Path, help="浏览器诊断 JSON")
+            sub.add_argument("--standalone", action="store_true", help="仅检查包结构，无需项目")
+    return p
+
+
+def dispatch(args, event):
+    name = args.command
+    if name == "demo":
+        return demo(args.directory, event)
+    if name == "init":
+        return project(args, init=True)
+    if name == "verify" and args.standalone:
+        require(not args.runtime, "RUNTIME_PROJECT", "运行时校验需项目输入")
+        return describe(args.package, Path(args.mod) if args.mod else None)[0]
+    cfg = project(args)
+    if name == "doctor":
+        return doctor(cfg)
+    if name == "run":
+        require(args.build or not (args.trial or args.probe), "BUILD_FLAG", "--trial/--probe 需搭配 --build")
+    is_build = name == "build" or (name == "run" and args.build)
+    validation = name == "validate" or (name == "run" and args.review)
+    need = ("rows","refs","units") if is_build else ("rows","refs") if validation else (
+        ("units",) if name == "verify" else ())
+    result, data = execute(cfg, args, event, need)
+    if is_build:
+        event("build")
+        result["build"] = build(cfg, args, result, data)
+    elif validation:
+        event("validate")
+        _, stats = finalize(result["run"], data["rows"], data["refs"], args.review)
+        result["validation"] = stats
+    elif name == "verify":
+        event("verify")
+        pkg, targets = describe(args.package, cfg.mod, data["units"])
+        version = result["sources"]["new"]["version"]
+        require(not version or pkg["game_dep"] == "="+version,
+                "WRONG_GAME", "包的 GameVersion 与新版输入不符", 4)
+        result["package"] = pkg
+        if args.runtime:
+            from .observe import observe
+            evidence = observe(args.runtime, pkg, targets)
+            if not args.dry_run:
+                dest = cfg.output/"observations"/result["run"][:20]/(hashfile(args.runtime)[:24]+".json")
+                write_json(dest, dict(package=pkg, observation=evidence))
+                result["observation"] = str(dest)
+            require(evidence["passed"], "RUNTIME_MISMATCH", "运行时证据未通过，检查差异清单", 4,
+                    observation=result.get("observation"), errors=evidence["errors"],
+                    entries=evidence["entries"], differences=evidence["differences"][:10])
+            result["runtime"] = evidence
+    return result
+
+
+def human(name, result):
+    print(f"dol-i18n {__version__}  ·  {name}")
+    if "summary" not in result:
+        print(dumps(result, True))
+        return
+    summary = result["summary"]
+    counts = summary["decisions"]
+    print(f"批次 {result['run'][:20]}  {'已复用' if result['cached'] else '新分析'}"
+          f"  {summary['host']}")
+    print(f"提取 {summary['primary']['old']} → {summary['primary']['new']}  "
+          f"自动继承 {counts.get('auto',0)}  待审 {counts.get('review',0)}  "
+          f"未解释旧记录 {summary['history'].get('unresolved',0)}")
+    for label, key in [("变更","changes"),("审计","audit"),("提示","warnings")]:
+        if summary[key]:
+            print(label, dumps(summary[key]))
+    if result["persisted"]:
+        print("分析目录", result["folder"])
+    if "review_file" in result:
+        print("审核副本", result["review_file"])
+    for key in ("validation", "package", "runtime"):
+        if key in result:
+            print(key, dumps(result[key], True))
+    if "build" in result:
+        b = result["build"]
+        print("构建", b["profile"], dumps(b["stats"]))
+        for r in b["artifacts"]:
+            print("诊断包" if r["probe"] else "普通包", r["path"])
+    if name == "demo":
+        print("中性样例逐条核对 50/50，未启动游戏。")
+    if not result["persisted"]:
+        print("预览完成，未写入。")
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
+    argv = sys.argv[1:] if argv is None else argv
+    machine = "--json" in argv
+    command = None
+    try:
+        args = parser().parse_args(argv)
+        command = args.command
+        def event(stage, **fields):
+            if args.events:
+                print(dumps(dict(stage=stage, **fields)), file=sys.stderr, flush=True)
+        result = dispatch(args, event)
+        if args.json:
+            print(dumps(dict(schema=SCHEMA, ok=True, command=command, result=result)))
+        else:
+            human(command, result)
+        return 0
+    except Problem as exc:
+        error = exc
+    except KeyboardInterrupt:
+        error = Problem("INTERRUPTED", "执行已中断，可重新运行原命令", 130)
+    except (OSError, ValueError, csv.Error, zipfile.BadZipFile, RuntimeError, EOFError) as exc:
+        error = Problem("INPUT_IO", str(exc))
+    if machine:
+        print(dumps(dict(schema=SCHEMA, ok=False, command=command, error=dict(
+            code=error.code, message=str(error), details=error.details))))
+    else:
+        print(f"[{error.code}] {error}", file=sys.stderr)
+        if error.details:
+            print(dumps(error.details, True), file=sys.stderr)
+    return error.status

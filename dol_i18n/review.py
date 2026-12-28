@@ -1,0 +1,133 @@
+"""Import deliberate, run-bound decisions only. Review previews never become source data."""
+from __future__ import annotations
+
+import csv
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from .common import (Problem, read_lines, require, safe_cell, utf16, write_csv,
+                     write_lines)
+from .matching import account
+from .validation import check
+
+FIELDS = ("run", "id", "action", "translation", "path", "name", "line", "original",
+          "previous", "candidates", "issues")
+HARD = {"target_collision", "host_mismatch"}
+
+
+def template(run, rows, refs, ledger):
+    for row in rows:
+        if row["decision"] == "auto":
+            continue
+        yield dict(run=run, id=row["id"], action="", translation="", path=row["path"],
+                   name=row["name"], line=row["line"], original=row["original"],
+                   previous=row["previous"], candidates=" | ".join(row["candidates"]),
+                   issues=",".join(row["issues"]))
+    for ref, rec in zip(refs, ledger):
+        if rec["status"] == "unresolved" and not rec["destination"]:
+            yield dict(run=run, id=ref["id"], action="", translation="",
+                       path=ref["path"] or ref["filename"], name=ref["name"], line="",
+                       original=ref["original"], previous="", candidates=ref["translation"],
+                       issues="legacy_unmapped,"+(ref["reason"] or "no_match"))
+
+
+def export(path, items):
+    if path.suffix.lower() == ".csv":
+        def preview():
+            for row in items:
+                yield [safe_cell(str(row[k])) for k in FIELDS]
+        write_csv(path, FIELDS, preview())
+    else:
+        require(path.suffix.lower() == ".jsonl", "REVIEW_TYPE", "审核表使用 .jsonl 或 .csv")
+        write_lines(path, items)
+
+
+def decisions(path):
+    if path.suffix.lower() == ".csv":
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f, strict=True)
+            fields = reader.fieldnames or []
+            require(len(set(fields)) == len(fields) and
+                    {"run", "id", "action", "translation"} <= set(fields),
+                    "REVIEW_FIELDS", "CSV 需唯一的 run,id,action,translation 列")
+            for r in reader:
+                require(None not in r and None not in r.values(), "REVIEW_COLUMNS", "CSV 列数不符")
+                yield r
+    elif path.suffix.lower() == ".jsonl":
+        yield from read_lines(path)
+    else:
+        raise Problem("REVIEW_TYPE", "审核表使用 .jsonl 或 .csv")
+
+
+def apply(run, rows, refs, path):
+    by_id = {row["id"]: row for row in rows}
+    by_ref = {ref["id"]: ref for ref in refs}
+    retired = set()
+    seen = set()
+    if not path:
+        return retired
+    for i, item in enumerate(decisions(path), 1):
+        require(isinstance(item, dict) and item.get("run") == run,
+                "STALE_REVIEW", f"审核记录 {i} 与当前输入指纹不符", 3)
+        key = item.get("id")
+        require(isinstance(key, str) and (key in by_id or key in by_ref),
+                "UNKNOWN_REVIEW", f"未识别审核记录 {i}", 3)
+        require(key not in seen, "DUPLICATE_REVIEW", f"重复审核 {key}", 3)
+        seen.add(key)
+        action = item.get("action", "")
+        value = item.get("translation", "")
+        require(isinstance(action, str) and isinstance(value, str),
+                "REVIEW_TYPE", f"{key} 操作和译文应为字符串")
+        action = action.strip().lower()
+        if not action:
+            require(not value, "NO_ACTION", f"{key} 填了译文但未指定 approve", 3)
+            continue
+        if key in by_ref:
+            require(action == "retire" and not value and not by_ref[key].get("new_id"),
+                    "BAD_RETIRE", f"{key} 只能显式 retire 未映射旧记录", 3)
+            retired.add(key)
+            continue
+        row = by_id[key]
+        # A row ID is sufficient in compact JSONL. Reject accidentally shuffled preview columns.
+        for field in ("path", "name", "original"):
+            actual = row[field]
+            if path.suffix.lower() == ".csv":
+                actual = safe_cell(actual)
+            require(field not in item or item[field] == actual, "REVIEW_DRIFT",
+                    f"{key} 的 {field} 已被改动", 3)
+        if action == "skip":
+            require(not value, "BAD_SKIP", f"{key} skip 时译文需留空", 3)
+            row.update(translation="", decision="skipped")
+        elif action == "approve":
+            require(not HARD.intersection(row["issues"]), "TARGET_UNSAFE",
+                    f"{key} 存在定位冲突，无法批准", 3)
+            errors = check(row["original"], value, row["kind"])
+            require(not errors, "TRANSLATION_INVALID",
+                    f"{key} 译文校验失败: {', '.join(errors)}", 3, issues=errors)
+            row.update(translation=value, decision="approved")
+        else:
+            raise Problem("BAD_ACTION", f"{key} 需要 approve 或 skip", 3)
+    return retired
+
+
+def finalize(run, rows, refs, path=None):
+    retired = apply(run, rows, refs, path)
+    selected = defaultdict(list)
+    for r in rows:
+        if r["translation"]:
+            errors = check(r["original"], r["translation"], r["kind"])
+            require(not errors and r["pos"] >= 0, "TRANSLATION_INVALID",
+                    f"{r['id']} 未通过结构或位置校验", 3, issues=errors)
+            selected[r["kind"], r["name"]].append(r)
+    for target, group in selected.items():
+        end = 0
+        for row in sorted(group, key=lambda r: r["pos"]):
+            require(row["pos"] >= end, "OVERLAPPING_TEXT",
+                    f"{target} 中出现重叠词条，请审核后只保留一个范围", 3, row=row["id"])
+            end = row["pos"] + utf16(row["original"])
+    ledger = account(refs, rows, retired)
+    counts = Counter(r["decision"] for r in rows)
+    history = Counter(r["status"] for r in ledger)
+    return ledger, dict(decisions=dict(counts), history=dict(history),
+                        selected=counts["approved"] + counts["auto"],
+                        pending=counts["review"], unexplained=history["unresolved"])

@@ -1,0 +1,56 @@
+# DoL I18n CLI
+
+离线比较两版 Twee 与 JavaScript 源码，核对旧译文，导出审核表，使用本地 ModI18N 原包制作测试副本。项目处于 P0 验证阶段。
+
+**仓库只包含工具与自造中性样例。** 输入、译文、审核记录和构建产物都只留在本机。请在仓库之外或忽略的目录中放置真实资料。项目不会联网、启动游戏或执行输入包的脚本。
+
+## 从中性样例开始
+
+使用 Python 3.9 及以上版本，无需安装第三方 Python 包。Windows 在项目根目录运行以下命令。
+
+```powershell
+.\dol-i18n.cmd demo ".\work\first-demo"
+.\dol-i18n.cmd report -c ".\work\first-demo\dol-i18n.json"
+```
+
+macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用 `python tools/bundle.py` 生成单文件 `dist/dol-i18n.pyz`，再执行 `python dist/dol-i18n.pyz --help`。
+
+示例创建两版各 50 条文本，自动继承 44 条，用预置审核答案补齐 6 条并核对每一条译文。示例包使用空壳，不能用作实际 Mod。
+
+## 本地项目
+
+仅使用有权处理的副本。以下路径、版本号均为占位示例。可直接指定含 `game/` 的项目目录、源码 ZIP 或 `game/` 目录。保留原始文件。
+
+```powershell
+.\dol-i18n.cmd init --old "D:\I18n\old" --new "D:\I18n\new" --mod "D:\I18n\old.mod.zip"
+.\dol-i18n.cmd doctor
+.\dol-i18n.cmd run
+```
+
+`run` 默认只执行静态流程，输出批次目录与专用审核副本。可选的 `--dictionary` 指向 UTF-8 CSV 树、带上下文的提取 JSON 或 TypeB 词典。`--snapshot` 可指定旧 CSV 对应的提取 JSON 树。`--old-host` 和 `--new-host` 仅静态读取编译 HTML 的 tw-passagedata，不执行 HTML。配置文件内的相对路径以该文件为基准，命令行路径以工作目录为基准。
+
+```powershell
+.\dol-i18n.cmd run --build --trial --probe
+.\dol-i18n.cmd validate --review "D:\I18n\review.csv"
+.\dol-i18n.cmd build --review "D:\I18n\review.csv" --probe
+```
+
+- `--trial` 只打包已确认的译文，遗漏项见 `omitted.jsonl` 和 `ledger.jsonl`。试验包不能代表完整翻译。
+- 常规构建要求所有目标已决定，且旧译记录有去向。只改审核副本的 `action`、`translation` 列。`approve` 批准填写的译文，`skip` 明确跳过目标，`retire` 仅用于退役确实不再适用的旧记录。未经确认请保留空白。
+- `--probe` 额外创建含本地诊断脚本的副本。普通包和诊断包同名，分开测试。换壳需要明文 ZIP，根目录含严格 JSON 格式的 `boot.json` 与 `i18n.json`。
+- 源码位置使用 UTF-16，自动校验精确命中与范围重叠。运行时加载、缓存、翻译语义和真实界面仍须独立验证。
+
+## 验证
+
+```powershell
+.\dol-i18n.cmd verify --package "D:\I18n\ModI18N-trial.mod.zip"
+.\dol-i18n.cmd verify --package "D:\I18n\ModI18N-trial-probe.mod.zip" --runtime "D:\I18n\observation.json"
+```
+
+在隔离的本地测试环境内加载诊断包后，可从开发者控制台运行 `await window.dolI18nProbe.save()` 手动导出观测 JSON。记录包含 Mod 名称与版本、词条签名和段落哈希，不含原始正文。诊断依赖特定版本的内部接口，未捕获或对不上时不会判定通过。
+
+`--json` 提供结构化输出，`--events` 向 stderr 输出进度。退出码 0 表示请求操作成功，2 表示输入无效，3 表示审核或构建被阻断，4 表示校验不符，130 表示用户中断。运行 `python -B -m unittest discover -s tests -v` 可复跑测试。探针模拟测试需要 Node 22+。
+
+## 来源与边界
+
+感谢 [NumberSir](https://github.com/NumberSir) 的 vrelnir_localization 和 DoL-I18n-Build，以及 [Lyoko-Jeremie](https://github.com/Lyoko-Jeremie) 的加载器与 ModI18N。固定提交、复用方式、修改记录及许可见 [NOTICE](NOTICE.md) 和 [上游 MIT 原文](dol_i18n/extractors/LICENSE)。已有翻译、Mod 壳、素材与游戏的授权须另行确认。

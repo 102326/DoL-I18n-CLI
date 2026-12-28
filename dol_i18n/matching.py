@@ -1,0 +1,279 @@
+"""Align occurrences, never a global English-to-translation map."""
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from difflib import SequenceMatcher
+from pathlib import PurePosixPath
+
+from .common import dumps, sha, require
+from .sources import codepoint
+from .validation import check
+
+
+def identity(row):
+    return row["path"], row["kind"], row["name"], row["original"]
+
+
+def scope(row):
+    return row["path"], row["kind"], row["name"]
+
+
+def eligible_text(value):
+    return any(c.isalpha() for c in value)
+
+
+def add_audit_rows(corpus):
+    """High confidence gaps go to review. A match to a line is not an attribute-level proof."""
+    missing = {(a["path"], a["line"]) for a in corpus.audit if a["state"] == "missing"}
+    for u in corpus.units:
+        for row in u.rows:
+            row["origin"] = "primary"
+        offset = 0
+        for i, raw in enumerate(u.source.splitlines(keepends=True), u.first):
+            en = raw.strip()
+            if (u.path, i) in missing and en:
+                pos = offset + len(raw) - len(raw.lstrip())
+                uid = sha(dumps([u.path, u.kind, u.name, i, pos, en, u.context]))[:24]
+                u.rows.append(dict(id=uid, path=u.path, kind=u.kind, name=u.name, line=i,
+                                   key="", original=en, position=pos, pos=u.locate(en, pos),
+                                   context=u.context, host=u.host, origin="audit"))
+            offset += len(raw)
+        u.rows.sort(key=lambda x: x["position"])
+
+
+class Index:
+    def __init__(self, corpus):
+        self.corpus = corpus
+        self.by_path = defaultdict(list)
+        self.by_target = defaultdict(list)
+        self.by_key = defaultdict(list)
+        self.by_unit = defaultdict(list)
+        self.by_id = {}
+        for row in corpus.rows():
+            self.add(row)
+
+    def add(self, row):
+        self.by_id[row["id"]] = row
+        self.by_path[row["path"], row["original"]].append(row)
+        self.by_target[row["kind"], row["name"], row["original"]].append(row)
+        self.by_unit[scope(row)].append(row)
+        if row["key"]:
+            self.by_key[row["path"], row["key"]].append(row)
+
+    def lookup(self, ref):
+        """Return candidate IDs and a reason if their provenance is insufficient."""
+        en, path, pn = ref["original"], ref["path"], ref["name"]
+        if not en or ref["kind"] not in ("passage", "js", "css"):
+            return [], "unsupported_reference"
+        if path:
+            values = self.by_path.get((path, en), ())
+            if pn:
+                values = [v for v in values if v["name"] == pn]
+            if ref["pos"] is not None and pn:
+                exact = [v for v in values if v["position"] == ref["pos"]]
+                if len(exact) == 1:
+                    return exact, ""
+                return values, "snapshot_position"
+            keys = self.by_key.get((path, ref["key"]), ())
+            if len(keys) == 1 and keys[0] in values:
+                # Repeated anonymous CSV strings can have exchanged historical keys.
+                return keys, "" if len(values) == 1 else "needs_snapshot"
+            return values, "unverified_key"
+        key = ref["kind"], pn
+        values = self.by_target.get((*key, en), ())
+        if len(self.corpus.targets.get(key, ())) != 1:
+            return values, "missing_or_ambiguous_target"
+        unit = self.corpus.targets[key][0]
+        if ref["filename"] and ref["filename"] != PurePosixPath(unit.path).name:
+            return values, "filename_mismatch"
+        exact = [v for v in values if v["pos"] == ref["pos"] and v["pos"] >= 0]
+        if len(exact) == 1:
+            return exact, ""
+        # Legacy code point offsets are useful hints, not trusted TypeB positions.
+        legacy = [v for v in values if v["position"] == ref["pos"]]
+        return legacy or values, "offset_mismatch"
+
+
+def _augment(index, ref):
+    """Expose manually authored mod spans that neither extractor found, if exactly addressable."""
+    if ref["format"] != "typeB" or not ref["original"]:
+        return
+    key = ref["kind"], ref["name"]
+    units = index.corpus.targets.get(key, ())
+    if len(units) != 1:
+        return
+    u = units[0]
+    if u.host in ("different", "missing"):
+        return
+    text, offset = ref["original"], ref["pos"]
+    pos = codepoint(u.extra, offset)
+    if pos < 0 or not u.body.startswith(text, pos):
+        return
+    position = pos - u.shift
+    if position < 0 or not u.source.startswith(text, position):
+        return
+    if any(x["pos"] == offset and x["original"] == text
+           for x in index.by_target.get((*key, text), ())):
+        return
+    line = u.first + u.source.count("\n", 0, position)
+    uid = sha(dumps([u.path, *key, line, position, text, u.context]))[:24]
+    row = dict(id=uid, path=u.path, kind=u.kind, name=u.name, line=line,
+               key="", original=text, position=position, pos=offset,
+               context=u.context, host=u.host, origin="package_only")
+    u.rows.append(row)
+    index.add(row)
+
+
+def pair_rows(old, new):
+    """Classify move/edit hints conservatively. Non-exact pairs never auto-fill."""
+    left = defaultdict(list)
+    right = defaultdict(list)
+    for r in old.by_id.values():
+        left[identity(r)].append(r)
+    for r in new.by_id.values():
+        right[identity(r)].append(r)
+    matches = {}
+    used = set()
+    for key, group in right.items():
+        prior = left.get(key, ())
+        if len(group) == 1 and len(prior) == 1:
+            matches[group[0]["id"]] = ("same", prior[0])
+            used.add(prior[0]["id"])
+        elif len(group) > 1 or len(prior) > 1:
+            for row in group:
+                matches[row["id"]] = ("ambiguous", None)
+    # A unique same-named passage and text moving between files is only a hint.
+    for row in new.by_id.values():
+        if row["id"] in matches:
+            continue
+        k = row["kind"], row["name"], row["original"]
+        candidates = old.by_target.get(k, ())
+        if (len(candidates) == len(new.by_target[k]) == 1
+                and candidates[0]["id"] not in used):
+            matches[row["id"]] = ("moved", candidates[0])
+            used.add(candidates[0]["id"])
+    # Avoid a quadratic all-file fuzzy search. Compare only ordered gaps in a unit.
+    for key, rows in new.by_unit.items():
+        a = sorted((r for r in old.by_unit.get(key, ()) if r["id"] not in used),
+                   key=lambda r: r["position"])
+        b = sorted((r for r in rows if r["id"] not in matches), key=lambda r: r["position"])
+        if not a or len(a) != len(b):
+            continue
+        for before, after in zip(a, b):
+            if len(left[identity(before)]) != 1 or before["origin"] != after["origin"]:
+                continue
+            similar = SequenceMatcher(None, before["original"][:256],
+                                      after["original"][:256]).ratio()
+            if len(a) == 1 or similar >= .65:
+                matches[after["id"]] = ("edited", before)
+                used.add(before["id"])
+    return matches, used
+
+
+def compare(before, after, refs, trusted_version=True, has_old=True):
+    for corpus in (before, after):
+        add_audit_rows(corpus)
+    old, new = Index(before), Index(after)
+    for ref in refs:
+        _augment(old, ref)
+        _augment(new, ref)
+    pairs, used = pair_rows(old, new)
+    links = defaultdict(list)
+    candidates = defaultdict(list)
+    dirty = set()
+    for ref in refs:
+        if (not ref["translation"].strip() or ref["translation"].strip() == ref["original"].strip()):
+            ref["reason"] = "untranslated"
+            continue
+        matches, reason = old.lookup(ref)
+        if ref["source"] == "mod" and not trusted_version:
+            reason = "mod_version_unverified"
+        if len(matches) != 1:
+            reason = reason or "ambiguous_reference"
+        if ref["format"] == "typeB" and reason:
+            dirty.add((ref["kind"], ref["name"]))
+        if matches:
+            for m in matches:
+                links[m["id"]].append(ref)
+            if len(matches) == 1:
+                ref["old_id"] = matches[0]["id"]
+        else:
+            # No trusted old evidence. Never turn a match against new data into an auto-fill.
+            for candidate in new.lookup(ref)[0]:
+                candidates[candidate["id"]].append(ref)
+        ref["reason"] = reason or ""
+    results = []
+    for row in new.by_id.values():
+        uid = row["id"]
+        state, prior = pairs.get(uid, ("added", None))
+        issues = []
+        target = row["kind"], row["name"]
+        if len(after.targets[target]) != 1:
+            issues.append("target_collision")
+        if row["pos"] < 0:
+            issues.append("host_mismatch")
+        if target in dirty:
+            issues.append("old_target_mismatch")
+        if row["origin"] == "audit":
+            issues.append("audit_only")
+        if not eligible_text(row["original"]):
+            issues.append("nontext")
+        available = list(candidates[uid])
+        if prior:
+            if len(before.targets[(prior["kind"], prior["name"])]) != 1:
+                issues.append("old_target_collision")
+            if prior["context"] != row["context"]:
+                issues.append("context_changed")
+            available.extend(links[prior["id"]])
+        elif state == "ambiguous":
+            for prev in old.by_target.get((*target, row["original"]), ()):
+                available.extend(links[prev["id"]])
+        if state != "same":
+            issues.append(state)
+        if not has_old:
+            issues.append("no_old_source")
+        if not available:
+            issues.append("untranslated")
+        variants = sorted({v["translation"] for v in available})
+        if len(variants) > 1:
+            issues.append("translation_conflict")
+        for ref in available:
+            if ref["reason"]:
+                issues.append(ref["reason"])
+            if prior and ref.get("old_id") == prior["id"]:
+                ref["new_id"] = uid
+        if len(variants) == 1:
+            issues.extend(check(row["original"], variants[0], row["kind"]))
+        if state == "same" and "context_changed" in issues:
+            state = "context_changed"
+        result = dict(row, state=state, issues=sorted(set(issues)),
+                      refs=[v["id"] for v in available], candidates=variants,
+                      previous=prior["original"] if prior and state == "edited" else "",
+                      translation=variants[0] if variants and not issues else "",
+                      decision="review" if issues else "auto")
+        results.append(result)
+    require(len(results) == len(new.by_id), "ROW_LOST", "目标行对账失败", 3)
+    return results, [r for r in old.by_id.values() if r["id"] not in used]
+
+
+def account(refs, rows, retired=()):
+    """Each source record must appear once, including conflicting dictionaries."""
+    by_id = {r["id"]: r for r in rows}
+    ledger = []
+    for r in refs:
+        dest = by_id.get(r.get("new_id"))
+        if r.get("reason") == "untranslated":
+            status = "untranslated"
+        elif r["id"] in retired:
+            status = "retired"
+        elif dest and dest["translation"]:
+            status = "retained" if dest["translation"] == r["translation"] else "replaced"
+        else:
+            status = "unresolved"
+        ledger.append(dict(id=r["id"], source=r["source"], group=r["group"],
+                           index=r["index"], status=status, reason=r.get("reason", ""),
+                           destination=r.get("new_id", "")))
+    require(len(ledger) == len(refs) == len({r["id"] for r in ledger}),
+            "LEDGER_COUNT", "旧词条核对不平", 3)
+    return ledger

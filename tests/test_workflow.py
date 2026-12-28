@@ -1,0 +1,174 @@
+"""End-to-end tests on private temporary neutral inputs."""
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+import zipfile
+
+from dol_i18n.common import OUTPUT, STORY, hashfile, read_json, read_lines, write_json, write_lines
+from dol_i18n.demo import fixture
+from dol_i18n.dictionary import inspect_mod
+from dol_i18n.pack import PROBE
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)/"中文 blank"
+        self.root.mkdir()
+
+    def cli(self, *args, code=0, entry=ROOT):
+        p = subprocess.run([sys.executable, "-B", str(entry), "--json", *map(str,args)], cwd=self.root,
+                           capture_output=True, encoding="utf-8", env=dict(os.environ, PYTHONUTF8="1"))
+        self.assertEqual(p.returncode, code, p.stdout[:500]+p.stderr[:800])
+        reply = json.loads(p.stdout)
+        self.assertEqual(reply["ok"], code==0)
+        self.assertEqual(reply["schema"], "dol-i18n/1")
+        return reply["result" if code==0 else "error"]
+
+    def test_demo_build_verify(self):
+        res = self.cli("demo")
+        self.assertEqual(res["exact"],50)
+        self.assertEqual(res["summary"]["changes"],dict(same=44,added=2,moved=2,edited=2))
+        self.assertEqual(res["build"]["stats"]["history"],dict(retained=46, replaced=2, retired=2))
+        package, diag = res["build"]["artifacts"]
+        self.assertFalse(package["probe"])
+        self.assertTrue(diag["probe"])
+        self.assertEqual(package["dictionary_sha256"],diag["dictionary_sha256"])
+        self.assertEqual(package["game_dep"],"=2.0.0")
+        with zipfile.ZipFile(package["path"]) as z:
+            self.assertNotIn(PROBE,z.namelist())
+            words = {r["pN"]:r["t"] for r in json.loads(z.read("i18n.json"))["typeB"][STORY]}
+            self.assertEqual((words["ShopStatus"],words["FileAction"]),("营业中","打开"))
+        p = self.cli("verify","--package",package["path"],"-c",res["config"])
+        self.assertEqual(p["package"]["entries"],50)
+        another = self.cli("build","--review",res["approved"],"-c",res["config"])
+        self.assertEqual(another["build"]["artifacts"][0]["sha256"], package["sha256"])
+        self.assertEqual(self.cli("verify","--standalone","--package",package["path"])["replay"],"structure_only")
+
+    def test_strict_and_trial(self):
+        cfg=fixture(self.root)
+        source=hashfile(cfg.mod)
+        self.assertEqual(self.cli("doctor")["refs"],50)
+        err=self.cli("build",code=3)
+        self.assertEqual(err["code"],"REVIEW_REQUIRED")
+        self.assertFalse((cfg.output/"packages").exists())
+        test=self.cli("run","--build","--trial","--probe")
+        self.assertEqual(test["build"]["stats"]["selected"],44)
+        self.assertEqual(test["build"]["stats"]["unexplained"],6)
+        self.assertEqual(hashfile(cfg.mod),source)
+        self.assertEqual(len(list(read_lines(Path(test["build"]["directory"])/"omitted.jsonl"))),6)
+        self.assertEqual(self.cli("validate")["validation"]["pending"],6)
+
+    def test_resume_does_not_clobber_user_and_rejects_stale(self):
+        cfg=fixture(self.root)
+        first=self.cli("compare")
+        form=Path(first["review_file"])
+        form.write_bytes(form.read_bytes()+b"\r\n")
+        digest=hashfile(form)
+        self.assertTrue(self.cli("audit","--resume")["cached"])
+        self.assertFalse(self.cli("extract","--no-cache")["cached"])
+        self.assertEqual(hashfile(form),digest)
+        source=cfg.new/"game/a/menu.twee"
+        source.write_bytes(source.read_bytes()+b"\n")
+        self.assertEqual(self.cli("validate","--review",form,code=3)["code"],"STALE_REVIEW")
+        self.assertNotEqual(self.cli("run")["run"],first["run"])
+
+    def test_dry_run_and_bad_cache(self):
+        cfg=fixture(self.root)
+        res=self.cli("build","--dry-run","--trial")
+        self.assertFalse(res["persisted"])
+        self.assertFalse(cfg.output.exists())
+        res=self.cli("run")
+        (Path(res["folder"])/"rows.jsonl").write_bytes(b"{}\n")
+        self.assertEqual(self.cli("run",code=3)["code"],"BAD_CACHE")
+        self.assertFalse(self.cli("run","--no-cache")["cached"])
+        self.assertTrue(self.cli("run")["cached"])
+
+    def test_no_old_data(self):
+        cfg=fixture(self.root)
+        project=self.root/"new.json"
+        self.cli("init","-c",project,"--new",cfg.new,"--mod",cfg.mod)
+        self.assertEqual(self.cli("init","-c",project,code=2)["code"],"EXISTS")
+        res=self.cli("run","-c",project)
+        self.assertEqual(res["summary"]["decisions"],{"review":50})
+        self.assertIn("NO_OLD_SOURCE",res["summary"]["warnings"])
+        self.assertEqual(self.cli("build","--trial","-c",project,code=3)["code"],"EMPTY_OUTPUT")
+
+    def test_manual_csv_approval(self):
+        fixture(self.root)
+        review=Path(self.cli("compare")["review_file"])
+        with review.open(encoding="utf-8-sig",newline="") as f:
+            data=list(csv.reader(f))
+        for row in data[1:]:
+            if row[1].startswith("ref-"):
+                row[2]="retire"
+            else:
+                row[2],row[3]="approve","测试"
+        with review.open("w",encoding="utf-8-sig",newline="") as f:
+            csv.writer(f).writerows(data)
+        self.assertEqual(self.cli("build","--review",review)["build"]["stats"]["selected"],50)
+        data[1][7]="wrong"
+        with review.open("w",encoding="utf-8-sig",newline="") as f:
+            csv.writer(f).writerows(data)
+        self.assertEqual(self.cli("validate","--review",review,code=3)["code"],"REVIEW_DRIFT")
+
+    def test_bad_review_and_changed_shell(self):
+        res=self.cli("demo")
+        approved=Path(res["approved"])
+        entries=list(read_lines(approved))
+        write_lines(approved,entries+entries[:1])
+        self.assertEqual(self.cli("validate","-c",res["config"],"--review",approved,code=3)["code"],
+                         "DUPLICATE_REVIEW")
+        write_lines(approved,[dict(entries[0],action="approve",translation="bad $extra")])
+        self.assertEqual(self.cli("validate","-c",res["config"],"--review",approved,code=3)["code"],
+                         "TRANSLATION_INVALID")
+        package=res["build"]["artifacts"][0]["path"]
+        with zipfile.ZipFile(package,"a") as z:
+            z.writestr("extra.js","not allowed")
+        self.assertEqual(self.cli("verify","-c",res["config"],"--package",package,code=4)["code"],"SHELL_MEMBERS")
+
+    def test_version_fence(self):
+        cfg=fixture(self.root)
+        self.assertEqual(self.cli("doctor","--new-version","1.0.0",code=2)["code"],"VERSION_MISMATCH")
+        (cfg.old/"version").write_bytes(b"0.9.9")
+        self.assertEqual(self.cli("compare")["summary"]["decisions"],{"review":50})
+
+    def test_agent_errors(self):
+        self.assertEqual(self.cli("run","--new","not-here",code=2)["code"],"MISSING_INPUT")
+        self.assertEqual(self.cli("verify",code=2)["code"],"ARGUMENT")
+        self.assertEqual(self.cli("run","--probe",code=2)["code"],"BUILD_FLAG")
+
+    @unittest.skipUnless(shutil.which("node"),"Node required for JS probe")
+    def test_live_probe_contract(self):
+        res=self.cli("demo")
+        probe=Path(res["build"]["artifacts"][1]["path"])
+        with zipfile.ZipFile(probe) as z:
+            script=z.read(PROBE).decode()
+        boot,payload=inspect_mod(probe)
+        units=list(read_lines(Path(res["folder"])/"units.jsonl"))
+        for mode in ("cold","hot","skip","drift","stale","throw","unsupported","duplicate"):
+            with self.subTest(mode=mode):
+                request=dict(probe=script,dictionary=payload,units=units,version=boot["version"],
+                             game="2.0.0",mode=mode)
+                data=subprocess.check_output(["node",str(ROOT/"tests/probe.cjs")],
+                                             input=json.dumps(request).encode())
+                self.assertNotIn("Open",data.decode())
+                target=self.root/"browser.json"
+                target.write_bytes(data)
+                success=mode in ("cold","hot")
+                out=self.cli("verify","-c",res["config"],"--package",probe,"--runtime",target,
+                             code=0 if success else 4)
+                if success:
+                    self.assertEqual(out["runtime"]["entries"],{"exact":50})
+                    self.assertEqual(out["runtime"]["cache"],"hit" if mode=="hot" else "miss")
+                else:
+                    self.assertEqual(out["code"],"RUNTIME_MISMATCH")

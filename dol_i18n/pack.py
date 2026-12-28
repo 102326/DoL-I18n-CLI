@@ -1,0 +1,238 @@
+"""Construct a fresh local package by changing a very small set of ZIP members."""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from copy import copy
+from pathlib import Path, PurePosixPath
+from pkgutil import get_data
+import re
+import zipfile
+
+from .common import (OUTPUT, STORY, Problem, atomic, dumps, hashfile, members,
+                     require, sha, utf16, write_json, write_lines)
+from .dictionary import game_dep, inspect_mod, typeb
+from .review import finalize
+from .sources import astrals, codepoint
+from .validation import check
+
+PROBE = "dol-i18n-p0-probe.js"
+
+
+def target(item, group):
+    if group == STORY:
+        require(not item.get("js") and not item.get("css"),
+                "MIXED_TARGET", "Passage 条目不能同时声明 JS/CSS", 3)
+        return "passage", item["pN"]
+    require(item.get("js") is True and not item.get("css") and item.get("fileName"),
+            "UNSUPPORTED_OUTPUT", "此版本仅能确认 JS 输出类型，CSS 与其他输出需单独验证", 3)
+    return "js", item["fileName"]
+
+
+def compile_payload(base, rows, refs):
+    # Preserve extensions when the old row remains identifiable.
+    source = {r["new_id"]: r["raw"] for r in refs
+              if r.get("new_id") and r["source"] == "mod" and "raw" in r}
+    groups = {STORY: [], OUTPUT: []}
+    for row in rows:
+        if not row["translation"]:
+            continue
+        require(row["kind"] in ("passage", "js"), "UNSUPPORTED_OUTPUT",
+                "仅支持可验证的 Passage/JS 目标", 3)
+        entry = dict(source.get(row["id"], {}))
+        entry.update(f=row["original"], t=row["translation"], pos=row["pos"],
+                     fileName=PurePosixPath(row["path"]).name)
+        if row["kind"] == "passage":
+            entry["pN"] = row["name"]
+            groups[STORY].append(entry)
+        else:
+            entry["js"] = True
+            groups[OUTPUT].append(entry)
+    for group in groups.values():
+        group.sort(key=lambda x: (x.get("pN", ""), x["fileName"], x["pos"]))
+    return {**base, "typeB": {**base["typeB"], **groups}}
+
+
+def replay(payload, units=None):
+    """Exact, fail-closed check. No fuzzy placement and no execution of user JavaScript."""
+    tb = typeb(payload)
+    addresses = defaultdict(list)
+    for group in (STORY, OUTPUT):
+        for item in tb[group]:
+            key = target(item, group)
+            errors = check(item["f"], item["t"], key[0])
+            require(item["f"] and not errors, "UNSAFE_TEXT",
+                    f"{key} 出现非法译文或空原文", 3, issues=errors)
+            addresses[key].append(item)
+    require(addresses, "EMPTY_OUTPUT", "可验证的译文为零，未生成空包", 3)
+    lookup = defaultdict(list)
+    if units is not None:
+        for unit in units:
+            lookup[unit["kind"], unit["name"]].append(unit)
+    targets = {}
+    for key, entries in addresses.items():
+        entries.sort(key=lambda x: x["pos"])
+        body = None
+        extra = []
+        if units is not None:
+            require(len(lookup[key]) == 1, "TARGET_COUNT", f"目标缺失或重复: {key}", 4)
+            u = lookup[key][0]
+            body = u["body"]
+            extra = astrals(body)
+            require(u["host"] not in ("missing", "different"), "HOST_DRIFT",
+                    f"宿主与源码无法精确对齐: {key}", 4)
+        cursor, end, fragments, signature = 0, 0, [], []
+        for item in entries:
+            pos, original = item["pos"], item["f"]
+            require(pos >= end, "OVERLAP", f"同目标条目重叠: {key}", 4)
+            end = pos + utf16(original)
+            signature.append([pos, original, item["t"]])
+            if body is not None:
+                start = codepoint(extra, pos)
+                require(start >= cursor and body.startswith(original, start),
+                        "OFFSET_MISMATCH", f"{key} 的 UTF-16 位置 {pos} 未命中", 4)
+                fragments.extend((body[cursor:start], item["t"]))
+                cursor = start + len(original)
+        token = sha(dumps(key))
+        item = dict(count=len(entries), signature=sha(dumps(signature)), kind=key[0], name=key[1])
+        if body is not None:
+            fragments.append(body[cursor:])
+            item.update(before=sha(body), after=sha("".join(fragments)))
+        targets[token] = item
+    return targets
+
+
+def _probe_data(dictionary_hash):
+    runtime = get_data("dol_i18n", "assets/probe.js").decode("utf-8")
+    return runtime.replace("__DOL_DICTIONARY_HASH__", dictionary_hash).encode("utf-8")
+
+
+def make_boot(base, game_version, version, probe=False):
+    # Mirror the version and GameVersion updates in NumberSir's change_mod_version.js.
+    require(game_version, "MISSING_VERSION", "请提供 --new-version 或 version 文件", 3)
+    require(re.fullmatch(r"[0-9A-Za-z._+-]{1,120}", version)
+            and re.search(r"(?:^|[-+])v"+re.escape(game_version)+r"(?:[-+]|$)", version),
+            "MOD_VERSION", f"mod_version 必须含 v{game_version} 版本段", 3)
+    require(version != base["version"], "VERSION_REUSED", "不要复用旧包版本号", 3)
+    deps = [dict(d) for d in base.get("dependenceInfo", [])]
+    for dep in deps:
+        if dep["modName"] == "GameVersion":
+            dep["version"] = "=" + game_version
+    if not any(d["modName"] == "GameVersion" for d in deps):
+        deps.append(dict(modName="GameVersion", version="="+game_version))
+    boot = dict(base, version=version, dependenceInfo=deps)
+    if probe:
+        require(boot.get("scriptFileList_earlyload"), "NO_EARLYLOAD",
+                "此壳没有 earlyload 脚本，无法在指定时机观测", 3)
+        boot["scriptFileList_earlyload"] = [PROBE] + list(boot["scriptFileList_earlyload"])
+    return boot
+
+
+def copy_zip(base, dest, changes):
+    with zipfile.ZipFile(base, "r") as src, zipfile.ZipFile(dest, "w") as dst:
+        names = members(src)
+        require(PROBE.casefold() not in {k.casefold() for k in names}, "NESTED_PROBE",
+                "请从原始未加诊断的 ModI18N 包开始", 3)
+        dst.comment = src.comment
+        for item in src.infolist():
+            content = changes[item.filename] if item.filename in changes else src.read(item)
+            dst.writestr(copy(item), content)
+        for name in sorted(set(changes)-set(names)):
+            dst.writestr(zipfile.ZipInfo(name), changes[name], compress_type=zipfile.ZIP_DEFLATED)
+
+
+def verify_shell(base, candidate):
+    original, old = inspect_mod(base)
+    boot, new = inspect_mod(candidate)
+    diagnostic = PROBE in boot.get("scriptFileList_earlyload", [])
+    exception = {"boot.json", "i18n.json"}
+    with zipfile.ZipFile(base) as a, zipfile.ZipFile(candidate) as b:
+        names = set(members(a))
+        require(PROBE not in names, "NESTED_PROBE", "对照壳已包含探针", 4)
+        require(set(members(b)) == names | ({PROBE} if diagnostic else set()),
+                "SHELL_MEMBERS", "存在非预期的新增或缺失成员", 4)
+        for name in sorted(names - exception):
+            require(sha(a.read(name)) == sha(b.read(name)),
+                    "SHELL_CHANGED", f"壳成员内容发生变化: {name}", 4)
+        if diagnostic:
+            require(b.read(PROBE) == _probe_data(sha(b.read("i18n.json"))),
+                    "PROBE_CHANGED", "探针代码或词典标记不匹配", 4)
+    game = game_dep(boot)
+    require(game.startswith("="), "VERSION_MISSING", "需要确切的 GameVersion", 4)
+    allowed = make_boot(original, game[1:], boot["version"], diagnostic)
+    require(allowed == boot, "BOOT_CHANGED", "boot.json 存在非预期修改", 4)
+    require({k: v for k, v in old.items() if k != "typeB"} ==
+            {k: v for k, v in new.items() if k != "typeB"}
+            and {k: v for k, v in old["typeB"].items() if k not in (STORY, OUTPUT)} ==
+            {k: v for k, v in new["typeB"].items() if k not in (STORY, OUTPUT)},
+            "EXTENSION_CHANGED", "字典扩展字段发生变化", 4)
+    return dict(checked=len(names-exception), diagnostic=diagnostic)
+
+
+def describe(candidate, base=None, units=None):
+    boot, payload = inspect_mod(candidate)
+    targets = replay(payload, units)
+    with zipfile.ZipFile(candidate) as z:
+        bad = z.testzip()
+        require(bad is None, "ZIP_CRC", f"CRC 校验失败: {bad}", 4)
+        dictionary_hash = sha(z.read("i18n.json"))
+        if PROBE in z.namelist() or PROBE in boot.get("scriptFileList_earlyload", []):
+            require(boot.get("scriptFileList_earlyload", [])[:1] == [PROBE] and
+                    z.read(PROBE) == _probe_data(dictionary_hash),
+                    "PROBE_CHANGED", "诊断脚本及其位置不符合预期", 4)
+    result = dict(path=str(candidate), sha256=hashfile(candidate),
+                  dictionary_sha256=dictionary_hash, mod_version=boot["version"],
+                  game_dep=game_dep(boot), target_count=len(targets),
+                  entries=sum(r["count"] for r in targets.values()),
+                  probe=PROBE in boot.get("scriptFileList_earlyload", []),
+                  replay="exact" if units is not None else "structure_only")
+    if base:
+        result["shell"] = verify_shell(base, candidate)
+    return result, targets
+
+
+def build(cfg, args, result, data):
+    from .pipeline import snapshot
+    require(cfg.mod, "MISSING_MOD", "构建需要 --mod 指向旧版明文 ModI18N ZIP")
+    run = result["run"]
+    ledger, stats = finalize(run, data["rows"], data["refs"], args.review)
+    require(args.trial or (stats["pending"] == 0 and stats["unexplained"] == 0),
+            "REVIEW_REQUIRED", "尚有待审目标或未解释旧词条。可先 --trial 输出不完整测试副本", 3,
+            **stats)
+    original, base = inspect_mod(cfg.mod)
+    payload = compile_payload(base, data["rows"], data["refs"])
+    exact = replay(payload, data["units"])
+    raw = dumps(payload).encode("utf-8")
+    fingerprint = sha(raw)
+    game = result["sources"]["new"]["version"]
+    version = cfg.mod_version or f"v{game}-p0-{fingerprint[:12]}"
+    boot = make_boot(original, game, version)
+    require(snapshot(cfg)[0] == run, "INPUT_CHANGED", "构建前输入已改变，请重新对账", 3)
+    profile = "trial" if args.trial else "merged"
+    build_id = sha(dumps([profile, boot, fingerprint, ledger]))[:16]
+    folder = cfg.output/"packages"/run[:20]/build_id
+    artifacts = []
+    for probe in ([False, True] if args.probe else [False]):
+        tag = profile + ("-probe" if probe else "")
+        output = folder / f"ModI18N-{tag}.mod.zip"
+        target_boot = make_boot(original, game, version + ("-probe" if probe else ""), probe)
+        changes = {"boot.json": dumps(target_boot, True).encode("utf-8"), "i18n.json": raw}
+        if probe:
+            changes[PROBE] = _probe_data(fingerprint)
+        def package(tmp):
+            copy_zip(cfg.mod, tmp, changes)
+            report, observed = describe(tmp, cfg.mod, data["units"])
+            require(observed == exact and report["dictionary_sha256"] == fingerprint,
+                    "ROUND_TRIP", "ZIP 往返后字典不一致", 4)
+            report["path"] = str(output)
+            artifacts.append(report)
+        if not args.dry_run:
+            atomic(output, package)
+    if not args.dry_run:
+        write_json(folder/"targets.json", exact)
+        write_lines(folder/"ledger.jsonl", ledger)
+        write_lines(folder/"omitted.jsonl", (r for r in data["rows"] if not r["translation"]))
+        write_json(folder/"build.json", dict(run=run, profile=profile, artifacts=artifacts,
+                                            stats=stats, mod=hashfile(cfg.mod),
+                                            review=hashfile(args.review) if args.review else None))
+    return dict(profile=profile, stats=stats, artifacts=artifacts, directory=str(folder),
+                dictionary_sha256=fingerprint, persisted=not args.dry_run)

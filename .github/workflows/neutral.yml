@@ -1,0 +1,46 @@
+name: Neutral CLI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: "3.12"
+          - os: ubuntu-latest
+            python: "3.9"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Test the offline CLI and simulated host
+        run: python -B -m unittest discover -s tests -v
+      - name: Build and check zipapp with neutral data
+        run: |
+          python -B tools/bundle.py
+          python -B dist/dol-i18n.pyz demo "work/portable smoke" --json
+      - name: Exercise Windows entry points
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & .\dol-i18n.cmd demo "work\Windows 校验"
+          if ($LASTEXITCODE -ne 0) { throw "cmd failed" }
+          & .\dol-i18n.ps1 doctor --config "work\Windows 校验\dol-i18n.json" --json
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell failed" }
