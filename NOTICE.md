@@ -2,6 +2,10 @@
 
 This project ships original CLI code and a small extract of the translation tooling below. It does not ship a game, a community dictionary, ModLoader, ModI18N or their assets.
 
+## DoL-I18n-CLI
+
+Copyright (c) 2026 102326 and DoL-I18n-CLI contributors. The original code and documentation are distributed under the [MIT License](LICENSE). Upstream components retain their respective notices.
+
 ## NumberSir
 
 - [vrelnir_localization at 802b969](https://github.com/NumberSir/vrelnir_localization/tree/802b9699f6f7817f0d95f92ecbb3f5db634ca899/src/extractors) supplies the five Python modules in `dol_i18n/extractors/`. All five are used locally. The compatibility changes for Python 3.9 remove dataclass slots in `base.py` and `javascript.py`. Copyright (c) 2023 Number_Sir. The [complete MIT notice](dol_i18n/extractors/LICENSE) is included with the source, wheel and zipapp.

@@ -4,6 +4,7 @@
 !/.gitattributes
 !/README.md
 !/NOTICE.md
+!/LICENSE
 !/pyproject.toml
 !/dol-i18n.cmd
 !/dol-i18n.ps1

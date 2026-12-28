@@ -55,4 +55,6 @@ macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用
 
 ## 来源与边界
 
+本项目的原创代码和文档采用 [MIT 许可证](LICENSE)。上游提取器保留原作者的 MIT 声明。该许可不涵盖用户提供的游戏、翻译、Mod 壳及其他第三方素材。
+
 感谢 [NumberSir](https://github.com/NumberSir) 的 vrelnir_localization 和 DoL-I18n-Build，以及 [Lyoko-Jeremie](https://github.com/Lyoko-Jeremie) 的加载器与 ModI18N。固定提交、复用方式、修改记录及许可见 [NOTICE](NOTICE.md) 和 [上游 MIT 原文](dol_i18n/extractors/LICENSE)。已有翻译、Mod 壳、素材与游戏的授权须另行确认。

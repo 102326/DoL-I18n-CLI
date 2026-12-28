@@ -11,7 +11,7 @@ extractors/rules extractors/twee""".split()
 
 def build(path):
     files = ["dol_i18n/"+module+".py" for module in SOURCES]
-    files.extend(["dol_i18n/extractors/LICENSE", "dol_i18n/assets/probe.js", "NOTICE.md"])
+    files.extend(["dol_i18n/extractors/LICENSE", "dol_i18n/assets/probe.js", "LICENSE", "NOTICE.md"])
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as z:
         z.writestr(zipfile.ZipInfo("__main__.py"), "from dol_i18n.cli import main\nraise SystemExit(main())\n")
