@@ -4,7 +4,7 @@
 
 **仓库只包含工具与自造中性样例。** 输入、译文、审核记录和构建产物都只留在本机。请在仓库之外或忽略的目录中放置真实资料。项目不会联网、启动游戏或执行输入包的脚本。
 
-[Windows 首次接入指南](docs/WINDOWS.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
+[工程架构](docs/ARCHITECTURE.md) · [开发路线](docs/ROADMAP.md) · [Windows 首次接入指南](docs/WINDOWS.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
 ## Windows 快速验证
 
