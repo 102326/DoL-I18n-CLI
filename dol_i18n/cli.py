@@ -17,6 +17,7 @@ from .review import finalize
 
 COMMANDS = {
     "init": "新建项目配置，不覆盖已有配置",
+    "sample": "只分析两版选定的文件，并保存范围供复跑",
     "prepare": "首次接入两版源码和旧包，保存配置，生成已核对条目的试验包",
     "doctor": "检查输入、版本、底库和原包",
     "run": "静态提取、对账和漏抓审计，可追加 --build",
@@ -58,7 +59,13 @@ def parser():
         for key in KEYS:
             sub.add_argument("--"+key.replace("_", "-"), metavar=key.upper())
         sub.add_argument("--dry-run", action="store_true", help="运行分析但不落盘")
-        if name not in ("init", "prepare"):
+        if name in ("sample", "prepare"):
+            sub.add_argument("--file", action="append", metavar="PATH",
+                             help="两版共用的 game/ 相对路径，可重复")
+            for side in ("old", "new"):
+                sub.add_argument("--"+side+"-file", action="append", metavar="PATH",
+                                 help=f"仅 {side} 侧增加的相对路径，可重复")
+        if name not in ("init", "prepare", "sample"):
             sub.add_argument("--sources-only", action="store_true", help="忽略词典和 Mod，仅分析源码")
             sub.add_argument("--no-dictionary", action="store_true", help="保留原包，跳过外部词典及快照")
         if name in ("init", "doctor"):
@@ -108,6 +115,15 @@ def dispatch(args, event):
                 "运行时及清单校验需项目输入")
         return describe(args.package, Path(args.mod) if args.mod else None)[0]
     cfg = project(args)
+    if name == "sample":
+        path = Path(args.config or "dol-i18n.json").resolve()
+        require(path.is_file() or path.suffix.lower() == ".json",
+                "CONFIG_FORMAT", "新项目配置请使用 .json 文件")
+        result, _ = execute(cfg, args, event)
+        if not path.exists() and not args.dry_run:
+            project(args, init=True)
+        result["config"] = str(path)
+        return result
     if name == "prepare":
         from .prepare import prepare
         return prepare(cfg, args, event)
@@ -182,6 +198,12 @@ def human(name, result):
         return
     summary = result["summary"]
     counts = summary["decisions"]
+    if "sample" in summary:
+        sample = summary["sample"]
+        print(f"局部样本  {len(sample['old'])} → {len(sample['new'])} 个文件  "
+              f"排除范围外旧记录 {sample['excluded_refs']} 条  仅可试验")
+        if name == "sample" and result["persisted"]:
+            print("选样配置", result["config"])
     print(f"批次 {result['run'][:20]}  {'已复用' if result['cached'] else '新分析'}"
           f"  {summary['host']}")
     print(f"提取 {summary['primary']['old']} → {summary['primary']['new']}  "
@@ -193,6 +215,7 @@ def human(name, result):
     if result["persisted"]:
         print("分析目录", result["folder"])
     if "review_file" in result:
+        print(f"待审分组 {summary['review_groups']}  差异预览", result["differences"])
         print("审核副本", result["review_file"])
         print("抽样副本", result["pilot_file"])
     if "validation" in result:
@@ -226,6 +249,11 @@ def human(name, result):
         print("试验包仅含已核准的条目。普通包和诊断包请分开启用。")
     if name == "demo":
         print("中性样例逐条核对 50/50，未启动游戏。")
+    if "sample" in summary and result["persisted"] and name in ("sample", "run", "report"):
+        if summary["host"] == "source_only":
+            print("未提供新版编译 HTML，当前只做静态分析。构建前需在配置中填写 new_host。")
+        elif summary["review_reasons"].get("sample_old_unverified"):
+            print("缺少旧版编译 HTML，旧译只作候选。请核对抽样表，或在配置中补充 old_host。")
     if not result["persisted"]:
         print("预览完成，未写入。")
 

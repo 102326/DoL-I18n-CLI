@@ -1,6 +1,7 @@
 """Entirely synthetic fixtures. No game, translation database or loader required."""
 from __future__ import annotations
 
+import html
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,6 +78,7 @@ def fixture(root):
     for v in (1, 2):
         folder = root / ("v"+str(v))
         truth = sample(v)
+        passages = []
         for path in sorted({p for p, _, _ in truth}):
             file = folder/"game"/path
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +87,11 @@ def fixture(root):
                 items = items[3:] + items[:3]
             content = "".join(f":: {pn}\n  {en}\n<!-- neutral -->\n" for pn, en in items)
             file.write_bytes(content.encode("utf-8"))
+            for pn, en in items:
+                body = html.escape(f"  {en}\n<!-- neutral -->\n")
+                passages.append(f'<tw-passagedata name="{pn}">{body}</tw-passagedata>')
+        page = "<tw-storydata>" + "".join(passages) + "</tw-storydata>"
+        (root/f"v{v}.html").write_bytes(page.encode())
         (folder/"version").write_bytes(f"{v}.0.0".encode())
     old = [dict(f=en, t=zh, pos=2, pN=pn, fileName="menu.twee")
            for (_,pn,en),zh in sample(1).items()]

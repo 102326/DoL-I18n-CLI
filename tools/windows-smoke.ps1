@@ -14,6 +14,17 @@ try {
     }
     $demo = Invoke-NeutralCli demo $work
     if ($demo.exact -ne 50) { throw 'Demo mismatch' }
+    $subset = Join-Path $work 'subset\pair.json'
+    $scope = Invoke-NeutralCli sample -c $subset --old "$work\v1" --new "$work\v2" --mod "$work\old.mod.zip" --file 'a\menu.twee' --old-host "$work\v1.html" --new-host "$work\v2.html"
+    if ($scope.summary.targets -ne 28 -or $scope.summary.sample.excluded_refs -ne 20) {
+        throw 'Wrong sample scope'
+    }
+    $scoped = Invoke-NeutralCli prepare -c $subset
+    $probe = Invoke-NeutralCli verify -c $subset --prepared
+    if (!$scoped.cached -or !$probe.package.probe -or $probe.package.entries -ne 28 -or $probe.package.receipt -ne 'trial') {
+        throw 'Sample trial changed scope'
+    }
+    Write-Output "OK: sample -> prepare -> verify (28 entries)"
     $config = Join-Path $work 'pair.json'
     $start = Invoke-NeutralCli prepare -c $config --old "$work\v1" --new "$work\v2" --mod "$work\old.mod.zip"
     if ($start.build.stats.selected -ne 44 -or !(Test-Path -LiteralPath $start.prepared.checklist)) {

@@ -2,7 +2,39 @@
 
 整个流程在本地完成。先复制要用的资料，保留原版、旧包和原存档。工具不会替你安装 Mod、启动游戏、清空浏览器存储或发布文件。
 
-## 快速接入
+## 推荐先选一个文件
+
+下载 [源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip)，解压后在含 `dol-i18n.cmd` 的目录打开 PowerShell，使用 Python 3.9+。以下路径均为占位符。先挑一个两版都有、含可见文字且容易在界面找到的文件，替换 `a/menu.twee`。使用相对于 `game/` 的完整路径，不用复制整个源码目录。
+
+**材料齐备时**，一条命令完成选样、对账和试验包准备。保留原包，使用它的明文 ZIP 副本。编译 HTML 需要是对应版本、可解析的未压缩页面。
+
+```powershell
+$c = '.\work\small\pair.json'
+.\dol-i18n.cmd prepare -c $c --old 'D:\I18n\old' --new 'D:\I18n\new' --file 'a/menu.twee' --mod 'D:\I18n\old.mod.zip' --old-host 'D:\I18n\old.html' --new-host 'D:\I18n\new.html'
+```
+
+1. 打开生成的 `next.txt` 与 `spot-check.csv`。核对两侧各选中一个文件，旧译去向和实际目标数符合预期。试验包不含范围外的常规 TypeB 词条。
+2. 独立配置下依次加载旧版原包、新版普通副本、新版诊断副本，同一时间只开一个 ModI18N。核对一处已选译文和可见交互。诊断副本加载后点击「导出诊断」，确认下载后刷新同一页，再点一次。
+3. 执行下方命令。最后切回原版原包，复核同一个操作。保留本机证据，具体要求见下文第 4 节。
+
+```powershell
+.\dol-i18n.cmd verify -c $c --prepared --captures "$HOME\Downloads"
+```
+
+**只有局部源码时**，可先单独做静态对账。首次运行可以附加手头已有的 `--mod`、`--dictionary` 或 HTML 路径。
+
+```powershell
+$c = '.\work\source-test\pair.json'
+.\dol-i18n.cmd sample -c $c --old 'D:\I18n\old' --new 'D:\I18n\new' --file 'a/menu.twee'
+.\dol-i18n.cmd report -c $c
+```
+
+- 新旧路径不同，用 `--old-file 'a/menu.twee' --new-file 'b/menu.twee'` 替换 `--file`。这些参数都可以重复。不能用通配符。查看输出的 `differences.txt`，里面按段落和脚本分组展示待审改动。
+- 不提供新版 HTML 时只做静态分析。后续在项目配置补齐 `mod`、`new_host` 及可选的 `old_host`，再运行 `.\dol-i18n.cmd prepare -c $c`。配置内使用相对路径或正斜杠，例如 `D:/I18n/new.html`。修改输入后须核对新批次。
+- 缺旧版 HTML 时旧译仅作候选。如果收到 `EMPTY_OUTPUT`，在当前 `-pilot.csv` 中人工核对一条定位安全的候选，在 `action` 填 `accept`，保持 `translation` 为空。然后运行 `.\dol-i18n.cmd prepare -c $c --pilot`。不要把这份表用于其他批次。
+- 有歧义的脚本、对不上的正文或无法确认的版本应保留问题记录。无需扩大到全量，也不要为了出包而删除配置里的 `sample`。没有指定范围的全新 `prepare` 会按原有完整输入模式工作。
+
+## 完整输入的原有接入方式
 
 下载 [源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip)，解压后在含 `dol-i18n.cmd` 的目录打开 PowerShell。只需要 Python 3.9+。使用两版源码目录或源码 ZIP，以及一个旧版明文 ModI18N 包。只有编译 HTML 时无法完成双版本源码对账。
 

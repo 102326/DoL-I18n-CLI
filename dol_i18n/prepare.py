@@ -58,8 +58,12 @@ def handoff(config, cfg, result, rows, boot):
     deps = [d["modName"] + " " + d["version"] for d in boot.get("dependenceInfo", [])
             if d["modName"] != "GameVersion"]
     config_arg = "'" + str(config).replace("'", "''") + "'"
+    scope = result["summary"].get("sample")
+    boundary = (f"局部样本　旧版 {len(scope['old'])} 个文件，新版 {len(scope['new'])} 个文件。"
+                f"范围外 {scope['excluded_refs']} 条旧记录未参与对账。切勿覆盖原包。\n"
+                if scope else "")
     guide = f"""本地试验包　{result['run'][:20]}　未验证实机加载
-源码 {versions['old']['version'] or '未知'} → {versions['new']['version']}
+{boundary}源码 {versions['old']['version'] or '未知'} → {versions['new']['version']}
 原包 {boot['version']}　依赖 {', '.join(deps) or '未列出'}
 已选 {stats['selected']} 条　待审 {stats['pending']} 条　未解释旧记录 {stats['unexplained']} 条
 定位依据 {result['summary']['host']}　计划抽查见同目录 spot-check.csv
@@ -77,6 +81,7 @@ def handoff(config, cfg, result, rows, boot):
 5. 回到旧版和原包复核，另存实测结果。此清单会随重建更新。
 分析目录 {result['folder']}
 抽样审核 {result['pilot_file']}
+分组差异 {result['differences']}
 """
     atomic(checklist, lambda p: p.write_bytes(guide.encode("utf-8-sig")))
     record = dict(status="ready", run=result["run"], build_id=folder.name,
@@ -111,6 +116,7 @@ def prepare(cfg, args, event):
     except Problem as error:
         if not args.dry_run:
             error.details.update(config=str(config), pilot_file=result["pilot_file"],
+                                 differences=result["differences"],
                                  warnings=result["summary"]["warnings"],
                                  reasons=result["summary"]["review_reasons"])
         raise

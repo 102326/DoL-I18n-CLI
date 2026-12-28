@@ -212,6 +212,10 @@ def verify_receipt(candidate, report, run, base, receipt=None):
 
 def build(cfg, args, result, data):
     from .pipeline import snapshot
+    if cfg.sample:
+        require(args.trial, "SAMPLE_TRIAL_ONLY", "局部样本只能构建 --trial 试验包", 3)
+        require(cfg.new_host, "SAMPLE_HOST_REQUIRED",
+                "局部样本尚无新版宿主定位证据。请在配置中补充 new_host 后重新对账", 3)
     require(cfg.mod, "MISSING_MOD", "构建需要 --mod 指向旧版明文 ModI18N ZIP")
     run = result["run"]
     review_hash = hashfile(args.review) if args.review else None
@@ -231,6 +235,8 @@ def build(cfg, args, result, data):
     fingerprint = sha(raw)
     game = result["sources"]["new"]["version"]
     version = cfg.mod_version or f"v{game}-p0-{fingerprint[:12]}"
+    if cfg.sample:
+        version = (cfg.mod_version or f"v{game}") + "-sample-" + fingerprint[:12]
     boot = make_boot(original, game, version)
     probe_boot = make_boot(original, game, version+"-probe", True) if args.probe else None
     require(snapshot(cfg)[0] == run, "INPUT_CHANGED", "构建前输入已改变，请重新对账", 3)
@@ -263,6 +269,6 @@ def build(cfg, args, result, data):
         write_lines(folder/"omitted.jsonl", (r for r in data["rows"] if not r["translation"]))
         write_json(folder/"build.json", dict(run=run, profile=profile, artifacts=artifacts,
                                             stats=stats, mod=hashfile(cfg.mod),
-                                            review=review_hash))
+                                            review=review_hash, sample=result["summary"].get("sample")))
     return dict(profile=profile, stats=stats, artifacts=artifacts, directory=str(folder),
                 dictionary_sha256=fingerprint, persisted=not args.dry_run)

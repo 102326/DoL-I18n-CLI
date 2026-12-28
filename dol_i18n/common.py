@@ -14,7 +14,7 @@ from typing import Iterable
 
 SCHEMA = "dol-i18n/1"
 # Bump after any change in extraction, alignment, validation or report format.
-RULES = "p0.1"
+RULES = "scope.1"
 STORY = "TypeBInputStoryScript"
 OUTPUT = "TypeBOutputText"
 MAX_MEMBER = 512 * 1024 * 1024

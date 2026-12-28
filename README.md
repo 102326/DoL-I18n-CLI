@@ -1,12 +1,25 @@
 # DoL I18n CLI
 
-离线比较两版 Twee 与 JavaScript 源码，核对旧译文，导出审核表，使用本地 ModI18N 原包制作测试副本。项目处于 P0 验证阶段。
+离线比较两版 Twee 与 JavaScript 源码，核对旧译文，导出审核表，使用本地 ModI18N 原包制作测试副本。优先按文件选样。真实游戏兼容性待验证。
 
 **仓库只包含工具与自造中性样例。** 输入、译文、审核记录和构建产物都只留在本机。请在仓库之外或忽略的目录中放置真实资料。项目不会联网、启动游戏或执行输入包的脚本。
 
 [工程架构](docs/ARCHITECTURE.md) · [开发路线](docs/ROADMAP.md) · [Windows 首次接入指南](docs/WINDOWS.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
-## Windows 快速验证
+## Windows 小样本接入
+
+在两版各选一个文件。将下面的 `a/menu.twee` 换成相对 `game/` 的路径。使用 Python 3.9+。
+
+```powershell
+.\dol-i18n.cmd sample -c .\work\pair.json --old 'D:\I18n\old' --new 'D:\I18n\new' --file 'a/menu.twee'
+.\dol-i18n.cmd report -c .\work\pair.json
+```
+
+只做源码对账可先到这里。若材料齐备，参照 [Windows 小样本步骤](docs/WINDOWS.md) 直接用带选样参数的 `prepare` 开始。局部项目只能生成试验包，构建需要新版编译 HTML 核对目标。已有范围保存在配置里，抽样审核表仅用于处理选中范围内的部分待审行。
+
+## 已有完整输入时的其他用法
+
+以下命令会分析所给源码根目录内的全部支持文件。局部实验请使用上方选样入口。
 
 下载 [源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip) 并解压。需要 Python 3.9+。在包含 `dol-i18n.cmd` 的目录打开 PowerShell，替换下方的三条路径。
 

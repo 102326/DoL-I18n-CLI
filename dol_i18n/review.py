@@ -24,7 +24,7 @@ def template(run, rows, refs, ledger):
                    issues=",".join(row["issues"]),
                    before_context=row.get("before_context",""), after_context=row.get("after_context",""))
     for ref, rec in zip(refs, ledger):
-        if rec["status"] == "unresolved" and not rec["destination"]:
+        if rec["status"] == "unresolved" and not rec["destination"] and not ref.get("sample_unmapped"):
             yield dict(run=run, id=ref["id"], action="", translation="",
                        path=ref["path"] or ref["filename"], name=ref["name"], line="",
                        original=ref["original"], previous="", candidates=ref["translation"],
@@ -121,6 +121,8 @@ def apply(run, rows, refs, path):
         csv_file = path.suffix.lower() == ".csv"
         if key in by_ref:
             ref = by_ref[key]
+            require(not ref.get("sample_unmapped"), "SAMPLE_RETIRE",
+                    "局部样本不能确认旧译退役。旧记录可能已移至范围外", 3)
             check_preview(item, dict(path=ref["path"] or ref["filename"], name=ref["name"],
                                      original=ref["original"], candidates=ref["translation"]), csv_file)
             require(action == "retire" and not value and not ref.get("new_id"),

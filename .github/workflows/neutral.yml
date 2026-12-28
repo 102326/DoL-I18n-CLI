@@ -38,6 +38,7 @@ jobs:
         run: |
           python -B tools/bundle.py
           python -B dist/dol-i18n.pyz demo "work/portable smoke" --json
+          python -B dist/dol-i18n.pyz sample -c work/selection/pair.json --old "work/portable smoke/v1" --new "work/portable smoke/v2" --file a/menu.twee --json
       - name: Exercise Windows entry points
         if: runner.os == 'Windows'
         shell: pwsh

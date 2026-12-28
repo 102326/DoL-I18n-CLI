@@ -123,7 +123,7 @@ def dictionaries(path, listing, source):
     seen = 0
     # ParaTranz exports may contain several encodings of the same tree.
     names = list(listing)
-    if path.is_file() and path.suffix.lower() == ".zip":
+    if path.is_file() and path.suffix.lower() == ".zip" and "$file" in listing:
         names = listing_names
     csv_tree = any("utf8" in PurePosixPath(f).parts[:-1] and f.lower().endswith(".csv") for f in names)
     for name, data in read_files(path, (".json", ".csv", ".jsonl"), listing):
@@ -172,16 +172,20 @@ def dictionaries(path, listing, source):
     require(seen, "EMPTY_DICTIONARY", f"没有找到词条: {path}")
 
 
-def read_references(cfg, files, payload):
-    refs = list(from_mod(payload)) if payload is not None else []
+def read_references(cfg, files, payload, include=None):
+    def selected(items):
+        return [r for r in items if include is None or include(r)]
+    refs = selected(from_mod(payload)) if payload is not None else []
     if cfg.dictionary:
-        rows = list(dictionaries(cfg.dictionary, files["dictionary"], "dictionary"))
+        rows = selected(dictionaries(cfg.dictionary, files["dictionary"], "dictionary"))
         seen = Counter((r["path"], r["key"]) for r in rows if r["format"] == "rows")
         dup = next((k for k, v in seen.items() if v > 1), None)
         require(dup is None, "DUPLICATE_KEY", f"词典文件内存在重复键: {dup}")
         if cfg.snapshot:
             snapshot = {}
             for ctx in dictionaries(cfg.snapshot, files["snapshot"], "snapshot"):
+                if cfg.sample and ctx["path"] not in cfg.sample["old"]:
+                    continue
                 pair = ctx["path"], ctx["key"]
                 require(pair not in snapshot, "DUPLICATE_KEY", f"快照重复键: {pair}")
                 snapshot[pair] = ctx

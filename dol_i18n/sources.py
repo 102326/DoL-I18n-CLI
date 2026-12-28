@@ -34,9 +34,12 @@ def read_files(root, suffixes, recorded):
             yield name, data
     elif root.suffix.lower() == ".zip":
         with zipfile.ZipFile(root) as z:
-            for name in sorted(members(z)):
+            for name in sorted(members(z) if "$file" in recorded else recorded):
                 if name.lower().endswith(suffixes) or name.split("/")[-1] == "version":
-                    yield name, z.read(name)
+                    data = z.read(name)
+                    if "$file" not in recorded:
+                        require(sha(data) == recorded[name], "INPUT_CHANGED", f"输入已改变: {name}")
+                    yield name, data
     else:
         require(root.name.lower().endswith(suffixes), "INPUT_TYPE", f"不支持的输入: {root}")
         yield root.name, root.read_bytes()
@@ -70,10 +73,14 @@ def discover(root, recorded):
     return prefix, selected, versions
 
 
-def detect_version(root, version, recorded):
-    prefix, selected, versions = discover(root, recorded)
+def detect_version(root, version, recorded, selected=None):
+    if selected is None:
+        prefix, selected, versions = discover(root, recorded)
+    else:
+        prefix, selected = selected
+        versions = recorded
     preferred = ["version", prefix + "version"]
-    if prefix.endswith("game/"):
+    if prefix == "game/" or prefix.endswith("/game/"):
         preferred.insert(0, prefix[:-5] + "version")
     member = next((n for n in preferred if n in versions), None)
     found = ""
@@ -84,7 +91,9 @@ def detect_version(root, version, recorded):
             with zipfile.ZipFile(root) as z:
                 found = decode(z.read(member)).strip()
     elif root.is_dir() and root.name.lower() == "game" and (root.parent / "version").is_file():
-        found = decode((root.parent / "version").read_bytes()).strip()
+        candidate = root.parent / "version"
+        require(not candidate.is_symlink(), "LINK_INPUT", "不读取链接版本文件")
+        found = decode(candidate.read_bytes()).strip()
     if found:
         found = normalize_version(found)
     if version:
@@ -99,8 +108,10 @@ class StoryHTML(HTMLParser):
     # SC2DataInfoCache splits at these markers, including whitespace after the comment.
     script_marker = re.compile(r"""/\* twine-user-script #[0-9]+: "([^'"]+)" \*/""")
 
-    def __init__(self):
+    def __init__(self, wanted=None):
         super().__init__(convert_charrefs=True)
+        self.wanted = wanted
+        self.saw_passage = False
         self.current = None
         self.parts = []
         self.passages = {}
@@ -124,12 +135,15 @@ class StoryHTML(HTMLParser):
             self.parts = []
 
     def handle_data(self, data):
-        if self.current or self.in_script:
+        if self.in_script or (self.current and
+                               (self.wanted is None or ("passage", self.current) in self.wanted)):
             self.parts.append(data)
 
     def handle_endtag(self, tag):
         if tag == "tw-passagedata" and self.current:
-            self.passages[self.current] = "".join(self.parts)
+            self.saw_passage = True
+            if self.wanted is None or ("passage", self.current) in self.wanted:
+                self.passages[self.current] = "".join(self.parts)
             self.current = None
         elif tag == "tw-storydata":
             self.in_story = False
@@ -137,7 +151,8 @@ class StoryHTML(HTMLParser):
             blocks = self.script_marker.split("".join(self.parts))
             for path, body in zip(blocks[1::2], blocks[2::2]):
                 name = path.replace("\\", "/").rsplit("/", 1)[-1]
-                self.scripts[name].append((path, body))
+                if self.wanted is None or ("js", name) in self.wanted:
+                    self.scripts[name].append((path, body))
             self.in_script = False
             self.parts = []
 
@@ -150,15 +165,15 @@ class StoryHTML(HTMLParser):
         return (scripts[0][1] if scripts else None), []
 
 
-def compiled(path):
+def compiled(path, wanted=None):
     if not path:
         return None
-    parser = StoryHTML()
+    parser = StoryHTML(wanted)
     with path.open(encoding="utf-8-sig", newline=None) as stream:
         for chunk in iter(lambda: stream.read(512 * 1024), ""):
             parser.feed(chunk)
     parser.close()
-    require(parser.passages and parser.current is None and not parser.in_script, "HOST_FORMAT",
+    require(parser.saw_passage and parser.current is None and not parser.in_script, "HOST_FORMAT",
             "未找到完整 tw-passagedata，请提供未压缩的编译 HTML 或省略 host 参数")
     return parser
 
@@ -251,12 +266,7 @@ def sections(lines, path):
         yield start+1, starts[j+1] if j+1 < len(starts) else len(lines), kind, name, header
 
 
-def extract(root, info, recorded, host_path=None):
-    from .audit import audit_unit
-    corpus = Corpus(info["version"])
-    host = compiled(host_path)
-    prefix = info["prefix"]
-    suffix = info["version"].removeprefix("0.").replace(".", "_")
+def _source_files(root, prefix, recorded):
     for member, data in read_files(root, SUFFIXES, recorded):
         if not member.startswith(prefix) or not member.lower().endswith(SUFFIXES):
             continue
@@ -267,15 +277,31 @@ def extract(root, info, recorded, host_path=None):
             raise Problem("ENCODING", f"{path} 需 UTF-8 或带 BOM 的 UTF-16") from exc
         text = raw.replace("\r\n", "\n").replace("\r", "\n")
         lines = text.splitlines(keepends=True)
+        yield path, lines, list(sections(lines, path)), "\r" in raw
+
+
+def extract(root, info, recorded, host_path=None, *, sampled=False):
+    from .audit import audit_unit
+    corpus = Corpus(info["version"])
+    inputs = _source_files(root, info["prefix"], recorded)
+    wanted = None
+    if sampled and host_path:
+        # A supplied HTML container must be scanned for duplicate target keys.
+        # Retain only selected bodies, including all matches for each selected JS basename.
+        inputs = list(inputs)
+        wanted = {(kind, name) for _, _, blocks, _ in inputs for _, _, kind, name, _ in blocks}
+    host = compiled(host_path, wanted)
+    suffix = info["version"].removeprefix("0.").replace(".", "_")
+    for path, lines, blocks, changed_newlines in inputs:
         virtual = Path("/game") / path
         if virtual.suffix.lower() == ".tw":
             virtual = virtual.with_suffix(".twee")
         engine = REGISTRY.get(virtual)
         mask = engine.extract_mask(lines, virtual) if engine else [False]*len(lines)
         require(len(mask) == len(lines), "EXTRACT_MASK", f"提取行数错位: {path}")
-        if "\r" in raw:
+        if changed_newlines:
             corpus.warnings.append(dict(code="LF_NORMALIZED", path=path))
-        for start, end, kind, name, header in sections(lines, path):
+        for start, end, kind, name, header in blocks:
             source = "".join(lines[start:end])
             if kind in ("unscoped", "special"):
                 if source.strip():
@@ -313,7 +339,7 @@ def extract(root, info, recorded, host_path=None):
         if len(units) > 1:
             corpus.warnings.append(dict(code="TARGET_COLLISION", kind=target[0],
                                         name=target[1], paths=[u.path for u in units]))
-    if host is not None:
+    if host is not None and not sampled:
         for name in sorted(set(host.passages) - {u.name for u in corpus.units if u.kind == "passage"} - RESERVED):
             corpus.warnings.append(dict(code="HOST_ONLY", name=name))
         for name in sorted(set(host.scripts) - {u.name for u in corpus.units if u.kind == "js"}):

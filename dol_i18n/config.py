@@ -25,8 +25,14 @@ class Project:
     old_version: str = ""
     new_version: str = ""
     mod_version: str = ""
+    sample: dict | None = None
 
     def guard(self):
+        if self.sample is not None:
+            from .sampling import scope
+            require(self.old and self.new and self.old != self.new, "SAMPLE_INPUTS",
+                    "选样需要两份不同的 --old 和 --new 源码")
+            require(scope(self.sample) == self.sample, "SAMPLE_SCOPE", "样本路径需要规范化")
         for key in PATHS[:-1]:
             item = getattr(self, key)
             if item:
@@ -42,6 +48,15 @@ class Project:
 
 def _resolve(path, cfg, args=None):
     result = {}
+    common = getattr(args, "file", None) or []
+    old = common + (getattr(args, "old_file", None) or [])
+    new = common + (getattr(args, "new_file", None) or [])
+    if old or new or "sample" in cfg:
+        from .sampling import scope
+        result["sample"] = scope({"old": old, "new": new} if old or new else cfg["sample"])
+    if getattr(args, "command", "") == "sample":
+        require("sample" in result, "SAMPLE_SCOPE",
+                "请指定 --file，或同时指定 --old-file 和 --new-file")
     for k in KEYS:
         cli = getattr(args, k, None)
         value = cli if cli is not None else cfg.get(k)
@@ -69,10 +84,10 @@ def project(args, init=False):
             cfg = tomllib.loads(path.read_text(encoding="utf-8-sig"))
         else:
             cfg = read_json(path)
-    elif args.config and getattr(args, "command", "") != "prepare":
+    elif args.config and getattr(args, "command", "") not in ("prepare", "sample"):
         raise Problem("NO_CONFIG", f"配置文件不存在: {path}")
-    require(isinstance(cfg, dict) and not set(cfg).difference(KEYS),
-            "CONFIG_KEYS", f"配置字段仅支持 {', '.join(KEYS)}")
+    require(isinstance(cfg, dict) and not set(cfg).difference((*KEYS, "sample")),
+            "CONFIG_KEYS", f"配置字段仅支持 {', '.join(KEYS)}, sample")
     result = _resolve(path, cfg, args)
     if init:
         require(path.suffix.lower() == ".json", "CONFIG_FORMAT", "init 写入 .json 项目配置")
@@ -85,11 +100,13 @@ def project(args, init=False):
                 except ValueError:  # different drive letters on Windows
                     val = val.as_posix()
             data[key] = val
+        if "sample" in result:
+            data["sample"] = result["sample"]
         if not args.dry_run:
             write_json(path, data)
         return {"config": str(path), "inputs": data}
     resolved = Project(**result)
-    if getattr(args, "command", "") == "prepare" and path.exists():
+    if getattr(args, "command", "") in ("prepare", "sample") and path.exists():
         saved = Project(**_resolve(path, cfg))
         require(resolved == saved, "CONFIG_CONFLICT",
                 f"参数与 {path} 的内容不同。请编辑该配置，或用 -c 指定新文件。")
