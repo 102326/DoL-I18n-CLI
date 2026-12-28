@@ -10,7 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 from dol_i18n.cli import main
-from dol_i18n.common import STORY, hashfile, read_json, read_lines, write_json, write_lines
+from dol_i18n.common import OUTPUT, STORY, hashfile, read_json, read_lines, write_json, write_lines
 from dol_i18n.demo import fixture
 from dol_i18n.dictionary import inspect_mod
 
@@ -57,6 +57,8 @@ class Sampling(unittest.TestCase):
         self.assertEqual(summary["primary"], {"old": 30, "new": 28})
         self.assertEqual(summary["sample"]["excluded_refs"], 20)
         self.assertEqual(summary["reference_count"], 30)
+        self.assertFalse(list(read_lines(Path(res["folder"])/"retired.jsonl")))
+        self.assertEqual(len(list(read_lines(Path(res["folder"])/"unpaired.jsonl"))), 2)
         self.assertFalse(any(r["id"].startswith("ref-") for r in read_lines(
             Path(res["folder"])/"review.jsonl")))
         unmapped = next(r for r in read_lines(Path(res["folder"])/"refs.jsonl")
@@ -211,3 +213,57 @@ class Sampling(unittest.TestCase):
         res = self.cli("sample", *self.input, "--old-file", "a/menu.twee",
                        "--new-file", "a/linked.twee", code=2)
         self.assertEqual(res["code"], "LINK_INPUT")
+
+    def test_wrong_typeb_filename_is_not_an_acceptable_candidate(self):
+        file = self.root/"foreign.json"
+        write_json(file, {"typeB": {
+            STORY: [dict(pN="ShopStatus", fileName=name, f="Open", t="wrong", pos=2)
+                    for name in ("other.twee", "b/menu.twee")],
+            OUTPUT: []}})
+        res = self.cli("sample", *self.input, *self.files, *self.hosts, "--dictionary", file)
+        self.assertEqual(res["summary"]["sample"]["excluded_refs"], 22)
+        row = next(r for r in read_lines(Path(res["folder"])/"rows.jsonl") if r["name"]=="ShopStatus")
+        self.assertEqual(row["candidates"], ["营业中"])
+        self.assertNotIn("wrong", (Path(res["folder"])/"refs.jsonl").read_text("utf-8"))
+
+    def test_zip_does_not_guess_an_unmarked_subdirectory(self):
+        archive = self.root/"folder.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("nested/menu.twee", ":: Desk\nHi\n")
+        error = self.cli("sample", "--old", self.cfg.old, "--new", archive,
+                         "--old-file", "a/menu.twee", "--new-file", "menu.twee", code=2)
+        self.assertEqual(error["code"], "SAMPLE_ROOT")
+
+    def test_field_notes_are_not_clobbered_on_resume(self):
+        result = self.cli("prepare", *self.input, *self.files, *self.hosts)
+        path = Path(result["prepared"]["notes"])
+        self.assertIn(result["build"]["dictionary_sha256"], path.read_text("utf-8-sig"))
+        path.write_bytes(b"My observations")
+        again = self.cli("prepare")
+        self.assertTrue(again["cached"])
+        self.assertEqual(path, Path(again["prepared"]["notes"]))
+        self.assertEqual(path.read_bytes(), b"My observations")
+
+    def test_selected_js_checks_compiler_marker_path_even_when_text_matches(self):
+        script = 'node.textContent = "Open";'
+        for folder in (self.cfg.old, self.cfg.new):
+            (folder/"game/a/menu.js").write_text(script, encoding="utf-8")
+        file = self.root/"labels.json"
+        write_json(file, {"typeB": {STORY: [], OUTPUT: [dict(
+            js=True, fileName="menu.js", f=script, t=script.replace("Open", "打开"), pos=0)]}})
+        options = self.input + ["--file", "a/menu.js", "--dictionary", file] + self.hosts
+        for marker, reason in (("b/menu.js", "host_mismatch"),
+                               ("menu.js", "sample_script_path_unverified"),
+                               ("game/a/menu.js", "")):
+            with self.subTest(marker=marker):
+                for host in self.hosts[1::2]:
+                    host.write_text('<tw-storydata><script>/* twine-user-script #1: "' +
+                                    marker + '" */' + script +
+                                    '</script><tw-passagedata name="X">X</tw-passagedata>'
+                                    '</tw-storydata>', encoding="utf-8")
+                res = self.cli("sample", *options)
+                if reason:
+                    self.assertIn(reason, res["summary"]["review_reasons"])
+                    self.assertEqual(res["summary"]["decisions"], {"review": 1})
+                else:
+                    self.assertEqual(res["summary"]["decisions"], {"auto": 1})

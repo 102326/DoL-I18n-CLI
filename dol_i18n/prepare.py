@@ -62,6 +62,24 @@ def handoff(config, cfg, result, rows, boot):
     boundary = (f"局部样本　旧版 {len(scope['old'])} 个文件，新版 {len(scope['new'])} 个文件。"
                 f"范围外 {scope['excluded_refs']} 条旧记录未参与对账。切勿覆盖原包。\n"
                 if scope else "")
+    notes = folder / "field-notes.txt"
+    if not notes.exists():
+        record_text = f"""本机实测记录　待填写。仅静态回放不能证明加载或交互通过。
+批次 {result['run']}
+构建 {folder.name}　试验字典 {trial['dictionary_sha256']}
+版本 {versions['old']['version'] or '未知'} → {versions['new']['version']}
+原包 {boot['version']}　普通副本 {ordinary['mod_version']}　诊断副本 {probe['mod_version']}
+{boundary}本机环境与浏览器版本
+加载器版本、Mod 组合和启用顺序
+旧版原包对照
+普通试验副本中抽查的界面、操作与前后状态
+诊断副本的选包来源、首次和刷新后观测
+中断或重新进入后的结果
+切回原版原包后的结果
+失败信息与最小复现
+最终结论（通过 / 受阻 / 未验证）
+"""
+        atomic(notes, lambda p: p.write_bytes(record_text.encode("utf-8-sig")))
     guide = f"""本地试验包　{result['run'][:20]}　未验证实机加载
 {boundary}源码 {versions['old']['version'] or '未知'} → {versions['new']['version']}
 原包 {boot['version']}　依赖 {', '.join(deps) or '未列出'}
@@ -78,7 +96,8 @@ def handoff(config, cfg, result, rows, boot):
 .\\dol-i18n.cmd verify -c {config_arg} --prepared --captures "$HOME\\Downloads"
 同一词典有多组记录时，按首次、刷新后的顺序替换下面的文件名。
 .\\dol-i18n.cmd verify -c {config_arg} --prepared --pair 'cold.json' 'hot.json'
-5. 回到旧版和原包复核，另存实测结果。此清单会随重建更新。
+5. 回到旧版和原包复核。下方的实测记录可填写，同一构建复跑会保留原记录。
+实测记录 {notes}
 分析目录 {result['folder']}
 抽样审核 {result['pilot_file']}
 分组差异 {result['differences']}
@@ -87,9 +106,15 @@ def handoff(config, cfg, result, rows, boot):
     record = dict(status="ready", run=result["run"], build_id=folder.name,
                   profile=trial["profile"], receipt_sha256=hashfile(folder / "build.json"),
                   probe_sha256=probe["sha256"], config=str(config),
-                  checklist=str(checklist), spot_check=str(spot))
+                  checklist=str(checklist), spot_check=str(spot), notes=str(notes))
     write_json(cfg.output / "prepared.json", record)
     return record
+
+
+def pilot_path(output, run):
+    path = output / "review" / (run[:20] + "-pilot.csv")
+    require(path.is_file(), "NO_PILOT", "当前输入还没有抽样表，请先运行 sample 或 prepare")
+    return path
 
 
 def prepare(cfg, args, event):
@@ -107,8 +132,7 @@ def prepare(cfg, args, event):
     if not config.exists() and not args.dry_run:
         project(args, init=True)
     if args.pilot:
-        args.review = cfg.output / "review" / (result["run"][:20] + "-pilot.csv")
-        require(args.review.is_file(), "NO_PILOT", "当前输入还没有抽样表，请先运行 prepare")
+        args.review = pilot_path(cfg.output, result["run"])
     boot, _ = inspect_mod(cfg.mod, dictionary=False)
     try:
         event("build")

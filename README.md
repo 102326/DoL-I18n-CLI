@@ -6,6 +6,8 @@
 
 [工程架构](docs/ARCHITECTURE.md) · [开发路线](docs/ROADMAP.md) · [Windows 首次接入指南](docs/WINDOWS.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
+[选样与审核验证记录](docs/SAMPLE-TESTS.md) 包含可直接复跑的中性示例。开发版 `0.2.0.dev0` 增加了文件选样、段落差异、跨批参考和本机实测笔记。
+
 ## Windows 小样本接入
 
 在两版各选一个文件。将下面的 `a/menu.twee` 换成相对 `game/` 的路径。使用 Python 3.9+。

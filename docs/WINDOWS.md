@@ -34,6 +34,17 @@ $c = '.\work\source-test\pair.json'
 - 缺旧版 HTML 时旧译仅作候选。如果收到 `EMPTY_OUTPUT`，在当前 `-pilot.csv` 中人工核对一条定位安全的候选，在 `action` 填 `accept`，保持 `translation` 为空。然后运行 `.\dol-i18n.cmd prepare -c $c --pilot`。不要把这份表用于其他批次。
 - 有歧义的脚本、对不上的正文或无法确认的版本应保留问题记录。无需扩大到全量，也不要为了出包而删除配置里的 `sample`。没有指定范围的全新 `prepare` 会按原有完整输入模式工作。
 
+## 继续审核与记录结果
+
+```powershell
+.\dol-i18n.cmd review -c $c --pilot
+.\dol-i18n.cmd prepare -c $c --pilot
+```
+
+第一条核对本批抽样表的有效操作和剩余条数，第二条打包。使用完整审核副本时，将两条命令的 `--pilot` 都换为 `--review '审核表路径'`。另一个版本的旧决定可以用 `review -c $c --from-review '上一批审核表路径'` 生成[只读建议](CONTRACT.md)。仅在需要时调用。
+
+`field-notes.txt` 已填好批次、构建、版本及词典摘要。补记实际加载器、Mod 组合、一次交互、刷新和回退的结果即可。同一构建复跑会保留笔记。换批次或重做审核产生新构建时，请看新打印的路径。
+
 ## 完整输入的原有接入方式
 
 下载 [源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip)，解压后在含 `dol-i18n.cmd` 的目录打开 PowerShell。只需要 Python 3.9+。使用两版源码目录或源码 ZIP，以及一个旧版明文 ModI18N 包。只有编译 HTML 时无法完成双版本源码对账。
@@ -134,6 +145,10 @@ $pkg = 'D:\I18n\替换为实际生成目录\ModI18N-trial-probe.mod.zip'
 
 | 提示或文件 | 下一步 |
 |---|---|
+| `SAMPLE_SCOPE`、`SAMPLE_ROOT`、`SAMPLE_MISSING` | 核对两版各自相对 game/ 的路径。若 ZIP 不能唯一定位，改用指定根目录。 |
+| `SAMPLE_TRIAL_ONLY`、`SAMPLE_RETIRE` | 局部样本只允许试验包。范围外去向不明确的旧记录保持未定。 |
+| `SAMPLE_HOST_REQUIRED` | 在本地配置补充 `new_host`，无法提供时保留静态结果。 |
+| `HISTORY_MISSING`、`SAME_REVIEW_BATCH` | 指定旧批次的 `--from-workspace`。若只是同批次复核，请用 `--review` 或 `--pilot`。 |
 | `CAPTURE_COUNT` | 目录中找不到唯一一组当前词典的观测。确认两次下载已完成，再用 `--pair` 选定两份文件。 |
 | `dependency_failed` | 加载器检测到依赖冲突。核对日志、所需 Mod、版本和顺序，包含其他启用的 Mod。 |
 | `dependency_unverified`、`loader_unavailable`、`source_unavailable` | 当前加载器未暴露预期接口。保留版本和日志，不能确认运行时兼容。 |

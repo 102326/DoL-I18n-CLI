@@ -17,7 +17,7 @@ from .review import template, export
 from .sampling import dictionary_snapshot, limit_inheritance, relevant, source_snapshot
 from .sources import Corpus, detect_version, extract, inventory
 
-TABLES = ("old", "rows", "retired", "refs", "ledger", "audit", "warnings", "units", "groups")
+TABLES = ("old", "rows", "retired", "unpaired", "refs", "ledger", "audit", "warnings", "units", "groups")
 DICT_SUFFIXES = (".csv", ".json", ".jsonl")
 
 
@@ -140,11 +140,11 @@ def analyze(cfg, state, event):
     refs, excluded = _references(cfg, inputs, payload, old)
     rows, retired = compare(old, new, refs, trusted, bool(cfg.old))
     if cfg.sample:
-        limit_inheritance(rows, cfg.old_host, cfg.new_host)
+        limit_inheritance(rows, cfg.old_host, cfg.new_host, warnings)
         # Unseen in the new subset can mean moved outside it. Never request retirement.
         for ref in refs:
             if not ref.get("new_id"):
-                ref["sample_unmapped"] = True
+                ref["sample_unmapped"] = "new_unmatched" if ref.get("old_id") else "old_unverified"
     ledger = account(refs, rows)
     # A small line preview avoids exporting the whole old source to the reviewer.
     # Include nearby macros even when the primary extractor excluded them.
@@ -163,7 +163,8 @@ def analyze(cfg, state, event):
                 nxt = lines[i+1].strip()[:120] if i+1 < len(lines) else ""
                 by_id[r["id"]][context] = prev + "  […]  " + nxt
     grouped = groups(map(vars, old.units), map(vars, new.units), todo)
-    data = dict(old=list(old.rows()), rows=rows, retired=retired, refs=refs, groups=grouped,
+    data = dict(old=list(old.rows()), rows=rows, refs=refs, groups=grouped,
+                retired=[] if cfg.sample else retired, unpaired=retired if cfg.sample else [],
                 ledger=ledger, audit=audit, warnings=warnings,
                 units=[_unit_row(u) for u in new.units])
     summary = dict(primary=count, targets=len(rows), unmatched_old=len(retired), review_groups=len(grouped),
@@ -189,12 +190,15 @@ def report_files(folder):
             and p.name != "manifest.json" and not p.name.startswith(".pending-")}
 
 
-def checked(folder, run):
+def checked(folder, run, required=None):
     manifest = read_json(folder/"manifest.json")
     require(isinstance(manifest,dict) and isinstance(manifest.get("files"),dict)
             and manifest.get("run") == run and sha(dumps(manifest.get("state"))) == run,
             "BAD_MANIFEST", "分析清单不匹配，请使用 --no-cache 重算", 3)
-    for name in [t+".jsonl" for t in TABLES] + ["summary.json","review.csv","review.jsonl","differences.txt"]:
+    if required is None:
+        required = [t+".jsonl" for t in TABLES] + [
+            "summary.json", "review.csv", "review.jsonl", "differences.txt"]
+    for name in required:
         file = folder / name
         require(file.is_file() and hashfile(file) == manifest["files"].get(name),
                 "BAD_CACHE", f"{name} 被修改，请保留编辑副本并用 --no-cache 重算", 3)

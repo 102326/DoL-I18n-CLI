@@ -327,6 +327,38 @@ class Workflow(unittest.TestCase):
         self.assertFalse((self.root/"dol-i18n.json").exists())
 
     @unittest.skipUnless(shutil.which("node"), "Node required for JS probe")
+    def test_sample_rehearsal_with_isolated_captures(self):
+        cfg = fixture(self.root / "inputs")
+        config = self.root/"sample"/"pair.json"
+        prepared = self.cli("prepare", "-c", config, "--old", cfg.old, "--new", cfg.new,
+                            "--old-host", cfg.old.parent/"v1.html", "--new-host", cfg.new.parent/"v2.html",
+                            "--mod", cfg.mod, "--file", "a/menu.twee")
+        probe = Path(prepared["build"]["artifacts"][1]["path"])
+        boot, payload = inspect_mod(probe)
+        self.assertIn("-sample-", boot["version"])
+        self.assertEqual(len(payload["typeB"][STORY]), 28)
+        with zipfile.ZipFile(probe) as z:
+            script = z.read(PROBE).decode()
+        captures = self.root / "download"
+        for mode in ("cold", "hot"):
+            request = dict(probe=script, dictionary=payload, mode=mode, version=boot["version"],
+                           units=list(read_lines(Path(prepared["folder"])/"units.jsonl")), game="2.0.0")
+            capture = json.loads(subprocess.check_output(["node", str(ROOT/"tests/probe.cjs")],
+                                                         input=json.dumps(request).encode()))
+            filename = f"dol-i18n-{capture['dictionary'][:12]}-{capture['capturedAt']}-{capture['cache']}.json"
+            write_json(captures/filename, capture)
+        args = ["verify", "-c", config, "--prepared", "--captures", captures]
+        checked = self.cli(*args)
+        self.assertEqual(checked["runtime"]["entries"], {"exact": 28})
+        self.assertEqual(checked["runtime"]["cache"], ["miss", "hit"])
+        outside = cfg.new / "game/b/menu.twee"
+        outside.write_bytes(b"\x80")
+        self.assertEqual(self.cli(*args)["run"], prepared["run"])
+        selected = cfg.new / "game/a/menu.twee"
+        selected.write_bytes(selected.read_bytes()+b"\n")
+        self.assertEqual(self.cli(*args, code=4)["code"], "STALE_PREPARED")
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for JS probe")
     def test_prepared_observations_require_order_and_matching_package(self):
         fixture(self.root)
         result = self.cli("prepare")

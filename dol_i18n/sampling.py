@@ -77,9 +77,7 @@ def selected_files(root, paths):
             if not roots:
                 # Never silently strip an arbitrary subdirectory such as a/ from a/menu.js.
                 roots = {""}
-                wrappers = {n.split("/")[0] for n in entries if n.lower().endswith(SUFFIXES)}
-                if len(wrappers) == 1:
-                    roots.add(next(iter(wrappers)) + "/")
+                roots.update(n[:-7] for n in entries if n.endswith("/version") and n.count("/") == 1)
             prefixes = {p for p in roots if all(p+n in entries for n in paths)}
             require(len(prefixes) == 1, "SAMPLE_ROOT",
                     "在 ZIP 内无法唯一定位所选文件，请检查 game/ 相对路径或改用目录")
@@ -135,12 +133,21 @@ def dictionary_snapshot(root, paths):
 def relevant(ref, paths, targets):
     if ref["path"]:
         return ref["path"] in paths
-    return (ref["kind"], ref["name"]) in targets
+    units = targets.get((ref["kind"], ref["name"]), ())
+    if not units or not ref["filename"]:
+        return bool(units)
+    filename = ref["filename"].replace("\\", "/").removeprefix("./").removeprefix("game/")
+    if "/" in filename:
+        return any(u.path == filename for u in units)
+    return any(PurePosixPath(u.path).name == filename for u in units)
 
 
-def limit_inheritance(rows, old_host, new_host):
+def limit_inheritance(rows, old_host, new_host, warnings):
     """Never infer a global TypeB key from one local occurrence."""
+    unnamed = {w["name"] for w in warnings if w["code"] == "HOST_SCRIPT_BASENAME"}
     for row in rows:
+        if row["kind"] == "js" and row["name"] in unnamed:
+            row["issues"].append("sample_script_path_unverified")
         if not new_host:
             row["issues"].append("sample_target_unverified")
         if not old_host and row["refs"]:

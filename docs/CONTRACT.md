@@ -26,7 +26,7 @@
 ## 输入与定位
 
 - `old`、`new` 接受源码目录、源码 ZIP 或单个文件。优先查找一份包含 Twee 源码的 game 目录。路径统一相对该根目录记录。识别 .twee、.tw、.js 和 .css。仅 Passage 与可精确定位的 JS 进入本版输出。特殊段、无标题内容、脚本与样式专用段另列，CSS 不自动进入构建。
-- 目录按相对路径和原始字节 SHA-256 计算批次。单个文件或 ZIP 按完整文件摘要计算。配置提供的版本与源 version 文件相矛盾时停止。路径只影响相应文件的匹配语义，不应把两个不同的子目录展平。
+- 目录按相对路径和原始字节 SHA-256 计算批次。完整输入模式下单个文件或 ZIP 按完整文件摘要计算，选样模式按上文的范围规则计算。配置提供的版本与源 version 文件相矛盾时停止。保留两个不同子目录各自的相对路径。
 - 支持 UTF-8、UTF-8 BOM、带 BOM 的 UTF-16 源文本。源码分析时 CRLF 和 CR 统一为 LF，警告会记录发生转换的文件。`position` 是规范化源码的 Unicode 码点位置，`pos` 是当前回放正文中的 UTF-16 位置。存在非 BMP 字符时两者可能不同。提交给 TypeB 的是 `pos`。
 - `old_host`、`new_host` 只读取静态 tw-passagedata，以及 tw-storydata 内按 twine-user-script 边界分隔的脚本正文。缺少脚本边界或同一文件名重复时不猜测位置。能解释的首尾空白差异会重算位置。段落缺失或有其他差异时转审核。真实运行前置修改只能在宿主里验证。
 - `dictionary` 可以是单份 TypeB JSON、JSON 数组、JSONL、按原相对路径组织的 CSV 或其 ZIP。ParaTranz 导出含多种编码时只读 utf8 子树。列为 `key,original[,translation]`，可有同名表头。`a/file.twee` 对应 `a/file.csv`，`a/file.js` 对应 `a/file.js.csv`。单份无路径的 CSV 只适用于根层同名源文件。
@@ -51,7 +51,10 @@
 | current.json | 本次静态分析摘要与审核路径 |
 | runs/批次/manifest.json | 输入和规则指纹、输出散列。用于检测意外变化，不是数字签名。 |
 | runs/批次/old.jsonl、rows.jsonl | 旧提取和新目标，含位置、来源、候选、审核原因 |
-| runs/批次/retired.jsonl | 未配对旧源码行，包含歧义行，不等同于确认删除 |
+| runs/批次/retired.jsonl | 完整输入模式的未配对旧源码行，含歧义行。样本模式为空 |
+| runs/批次/unpaired.jsonl | 样本中没有新对应项的旧源码行，仍可能存在于范围外 |
+| runs/批次/groups.jsonl、differences.txt | 分组差异及人工阅读副本 |
+| suggestions/批次 | 从旧批次明确审核过的译文中找到的候选建议 |
 | runs/批次/refs.jsonl、ledger.jsonl | 每条旧记录与初步去向 |
 | runs/批次/audit.jsonl、warnings.jsonl | 二次扫描差集和文件、宿主、碰撞提示 |
 | runs/批次/units.jsonl | 本地回放正文，可能很大，必须保密 |
@@ -63,6 +66,13 @@
 审核支持只提交少量决定的 JSONL。每行需要当前完整 `run`、目标 `id`、`action`，以及 approve 时的 `translation`。不要把整列译文单独排序。重复 ID、旧批次或变动的原文会被拒绝。目录短编号用于查找文件，审核绑定的是完整批次值。
 
 `verify --package FILE --standalone` 只检查结构。项目模式会回放每个输出目标，并在存在原包时核对所有非白名单成员的解压内容。包旁的 build.json 还会绑定批次和完整 ZIP 散列。若显示 untracked，则缺少该项证据。常规包只改 boot 版本、GameVersion 和完整 i18n.json。探针包另在 earlyload 的首位添加独立脚本。旧包自定义的 TypeB 根字段在合并时保留，但未知扩展行为、原壳依赖与派生资源仍需实际验证。
+
+## 同批进度与跨批建议
+
+- `review` 显示当前分析初始状态、分组预览与审核路径。已编辑抽样表后用 `review --pilot`，使用其他表则用 `review --review PATH`。只复算进度，不改文件里的审核决定。正式准备时需再次指定同一份表。
+- `review --from-review OLD.csv` 只给本批待审目标提供参考。旧表在原来的 `review/` 下时会定位其上级输出目录。另存的表可加 `--from-workspace PATH` 指向旧版包含 `runs/` 的输出目录。需要旧表及对应批次的清单、摘要、目标行和旧记录，单份 CSV 不足以证实来源。
+- 先校验批次、摘要和源表，再按旧批规则记录对应的目标核对 `approve` 与 `accept`。只有路径、目标类型、名称及原文均一致，并且两批内都唯一的待审行，才可能获得建议。相同英文的不同含义按目标分别保留。变动的上下文、当前候选冲突均有标记。移动、改写、重复、跳过、退役、已选择或不安全目标不会自动套用。
+- 输出的 CSV 和 JSONL 含原文指纹、两端的来源批次、版本、目标、上下文及旧表摘要。两者均不能直接作为当前审核表。需要采用建议时，请核对当前语境后在本批审核副本填写 `approve` 和译文。只想看数量可加 `--dry-run`。
 
 ## 首次接入与复验
 

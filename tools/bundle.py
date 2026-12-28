@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = """__init__ __main__ audit cli common config demo dictionary diffs matching observe pack pipeline prepare
-review sampling sources validation extractors/__init__ extractors/base extractors/javascript
+history review sampling sources validation extractors/__init__ extractors/base extractors/javascript
 extractors/rules extractors/twee""".split()
 
 

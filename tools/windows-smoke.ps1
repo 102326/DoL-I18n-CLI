@@ -46,6 +46,14 @@ try {
     $rows | Export-Csv -LiteralPath $analysis.pilot_file -Encoding UTF8 -NoTypeInformation
     $validated = Invoke-NeutralCli validate -c $config --review $analysis.pilot_file
     if ($validated.validation.review_actions -ne 1) { throw 'Review not applied' }
+    $progress = Invoke-NeutralCli review -c $config --pilot
+    if ($progress.validation.pending -ne 5) { throw 'Unexpected pilot progress' }
+    $other = Join-Path $work 'alternate\pair.json'
+    $null = Invoke-NeutralCli sample -c $other --old "$work\v1" --new "$work\v2" --file 'b/menu.twee'
+    $hints = Invoke-NeutralCli review -c $other --from-review $analysis.pilot_file
+    if ($hints.suggestions.count -ne 1 -or $hints.validation.selected -ne 0) {
+        throw 'Historical suggestion missing or applied without confirmation'
+    }
     $trial = Invoke-NeutralCli prepare -c $config --pilot
     if ($trial.build.stats.selected -ne 45) { throw 'Trial mismatch' }
     foreach ($artifact in $trial.build.artifacts) {

@@ -310,6 +310,14 @@ def extract(root, info, recorded, host_path=None, *, sampled=False):
             body, status = source, "source"
             if host is not None and kind in ("passage", "js"):
                 match, collisions = host.lookup(kind, name)
+                if sampled and kind == "js" and match is not None:
+                    origin = host.scripts[name][0][0].replace("\\", "/").removeprefix("./")
+                    origin = origin.rsplit("/game/", 1)[-1].removeprefix("game/")
+                    if "/" in origin and origin != path:
+                        corpus.warnings.append(dict(code="HOST_SCRIPT_PATH", path=path, name=name))
+                        match = None
+                    elif "/" not in origin:
+                        corpus.warnings.append(dict(code="HOST_SCRIPT_BASENAME", path=path, name=name))
                 body = match or ""
                 status = ("missing" if match is None else "exact" if body == source
                           else "trimmed" if source.strip() == body.strip() else "different")

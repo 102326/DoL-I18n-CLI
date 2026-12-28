@@ -24,6 +24,7 @@ COMMANDS = {
     "extract": "生成或复用按文件及段落定位的提取记录",
     "compare": "生成变更分类、旧译去向和审核表",
     "audit": "查看独立漏抓检查结果",
+    "review": "查看本批审核进度，按需从旧批次生成只读建议",
     "validate": "校验审核决定和待合并译文",
     "build": "换壳并重新读取校验，可追加 --trial 或 --probe",
     "verify": "检查已有包，可对照浏览器诊断 JSON",
@@ -78,6 +79,12 @@ def parser():
             reviews.add_argument("--pilot", action="store_true", help="使用本批次编辑过的抽样表")
             reviews.add_argument("--review", type=Path, help="指定审核表 CSV/JSONL")
             sub.set_defaults(trial=True, probe=True)
+        if name == "review":
+            sub.add_argument("--from-review", type=Path, help="已人工确认的旧批次 CSV/JSONL，仅生成建议")
+            sub.add_argument("--from-workspace", type=Path, help="包含旧批次 runs 的输出目录")
+            current = sub.add_mutually_exclusive_group()
+            current.add_argument("--pilot", action="store_true", help="检查当前批次抽样表的进度")
+            current.add_argument("--review", type=Path, help="显式导入本批审核表 CSV/JSONL")
         if name in ("run", "build", "validate"):
             sub.add_argument("--review", type=Path, help="显式导入审核表 CSV/JSONL")
         if name == "run":
@@ -130,14 +137,17 @@ def dispatch(args, event):
     if args.sources_only or args.no_dictionary:
         from dataclasses import replace
         cfg = replace(cfg, mod=None if args.sources_only else cfg.mod, dictionary=None, snapshot=None)
-        require(not args.sources_only or name in ("extract","doctor","audit","compare","run","report"),
+        require(not args.sources_only or name in ("extract","doctor","audit","compare","run","report","review"),
                 "SOURCES_ONLY", "此操作需要词典或原包")
     if name == "doctor":
         return doctor(cfg)
     if name == "run":
         require(args.build or not (args.trial or args.probe), "BUILD_FLAG", "--trial/--probe 需搭配 --build")
     is_build = name == "build" or (name == "run" and args.build)
-    validation = name == "validate" or (name == "run" and args.review)
+    if name == "review":
+        require(not args.from_workspace or args.from_review, "HISTORY_INPUT",
+                "--from-workspace 需搭配 --from-review")
+    validation = name in ("validate", "review") or (name == "run" and args.review)
     need = ("rows","refs","units") if is_build else ("rows","refs") if validation else (
         ("units",) if name == "verify" else ())
     result, data = execute(cfg, args, event, need)
@@ -146,8 +156,15 @@ def dispatch(args, event):
         result["build"] = build(cfg, args, result, data)
     elif validation:
         event("validate")
+        if name == "review" and args.pilot:
+            from .prepare import pilot_path
+            args.review = pilot_path(cfg.output, result["run"])
         _, stats = finalize(result["run"], data["rows"], data["refs"], args.review)
         result["validation"] = stats
+        if name == "review" and args.from_review:
+            from .history import suggest
+            result["suggestions"] = suggest(cfg, result, data["rows"], args.from_review,
+                                            args.from_workspace, args.dry_run)
     elif name == "verify":
         event("verify")
         if args.prepared:
@@ -159,6 +176,9 @@ def dispatch(args, event):
         require(not version or pkg["game_dep"] == "="+version,
                 "WRONG_GAME", "包的 GameVersion 与新版输入不符", 4)
         pkg["receipt"] = verify_receipt(args.package, pkg, result["run"], cfg.mod, args.receipt)
+        if cfg.sample:
+            require(pkg["receipt"] != "merged", "SAMPLE_TRIAL_ONLY",
+                    "样本项目不能出具完整合并包的验收结论", 4)
         result["package"] = pkg
         if args.captures:
             from .observe import capture_pair
@@ -219,7 +239,16 @@ def human(name, result):
         print("审核副本", result["review_file"])
         print("抽样副本", result["pilot_file"])
     if "validation" in result:
-        print("审核", dumps(result["validation"]))
+        progress = result["validation"]
+        print(f"本次审核后  已选 {progress['selected']}  仍待审 {progress['pending']}  "
+              f"有效操作 {progress['review_actions']}  未解释旧记录 {progress['unexplained']}")
+    if "suggestions" in result:
+        hints = result["suggestions"]
+        print(f"历史建议 {hints['count']} 条  上下文变化 {hints['context_changed']} 条  "
+              f"与候选有差异 {hints['conflicts']} 条  排除 {dumps(hints['excluded'])}")
+        if hints["persisted"]:
+            print("只读参考", hints["csv"])
+            print("如需采用，请在本批审核副本用 approve 明确填写译文。")
     if "package" in result:
         pkg = result["package"]
         print(f"静态回放通过  {pkg['mod_version']}  {pkg['entries']} 条  清单 {pkg['receipt']}")
@@ -245,6 +274,7 @@ def human(name, result):
         prep = result["prepared"]
         print("项目配置", prep["config"])
         print("实测清单", prep["checklist"])
+        print("实测记录", prep["notes"])
         print("抽查词条", prep["spot_check"])
         print("试验包仅含已核准的条目。普通包和诊断包请分开启用。")
     if name == "demo":

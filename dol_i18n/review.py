@@ -132,6 +132,9 @@ def apply(run, rows, refs, path):
         row = by_id[key]
         check_preview(item, dict(path=row["path"], name=row["name"], line=row["line"],
                                  original=row["original"], previous=row["previous"],
+                                 issues=",".join(row["issues"]),
+                                 before_context=row.get("before_context", ""),
+                                 after_context=row.get("after_context", ""),
                                  candidates=" | ".join(row["candidates"])), csv_file)
         if action == "accept":
             require(not value and len(row["candidates"]) == 1, "CANDIDATE_COUNT",
