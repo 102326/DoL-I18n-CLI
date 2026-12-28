@@ -46,3 +46,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmd failed" }
           & .\dol-i18n.ps1 doctor --config "work\Windows 校验\dol-i18n.json" --json
           if ($LASTEXITCODE -ne 0) { throw "PowerShell failed" }
+          & .\tools\windows-smoke.ps1

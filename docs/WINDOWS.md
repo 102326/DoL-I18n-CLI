@@ -1,0 +1,93 @@
+# Windows 双版本对账与加载验证
+
+整个流程在本地完成。先复制要用的资料，保留原版、旧包和原存档。工具不会替你安装 Mod、启动游戏、清空浏览器存储或发布文件。
+
+## 1　准备
+
+下载 [main 源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip)，解压到短路径，在有 `dol-i18n.cmd` 的目录打开 PowerShell。需要 Python 3.9 或更高版本。只有开发探针模拟测试才用到 Node。
+
+```powershell
+.\dol-i18n.cmd --version
+.\dol-i18n.cmd demo ".\work\first-demo"
+```
+
+预期显示 50/50。示例目录必须是新目录。要完整模拟下面的流程，包括修改一行审核 CSV，可运行 `.\tools\windows-smoke.ps1`。若系统禁用脚本，直接使用下文的 CMD 命令即可。
+
+## 2　第一次接入
+
+建议先只给这三个路径。用实际路径替换示例。CLI 可读目录中的 `game/`、直接指向 `game`、或含源码的 ZIP。**只有编译 HTML 无法完成源码对账。**
+
+```powershell
+$c = 'D:\I18n\pair.json'
+.\dol-i18n.cmd init -c $c --old 'D:\I18n\source-old' --new 'D:\I18n\source-new' --mod 'D:\I18n\old.mod.zip'
+.\dol-i18n.cmd doctor -c $c
+.\dol-i18n.cmd run -c $c
+```
+
+`init` 不覆盖已有配置。复跑时保留 `$c` 并从 `doctor` 开始。JSON 内的相对路径以配置文件为起点，建议使用正斜杠。默认在配置旁的 `.dol-i18n` 目录写结果。不要把输出目录放进输入目录。
+
+| 材料 | 配置字段 | 注意事项 |
+|---|---|---|
+| 两版版本号 | `old_version`、`new_version` | 优先读各自 version 文件。缺失时填实际编号，例如 `0.1.0`。与已有文件冲突会停止。 |
+| 旧包 | `mod` | 明文 ModI18N ZIP，根目录有 boot.json 和 i18n.json。只有完整游戏 HTML、二次打包文件或加密外壳时先用 `--sources-only`。 |
+| CSV 或 JSON | `dictionary` | 可选。可使用导出 ZIP、utf8 目录、原始 JSON 树、单个 TypeB 词典。CSV 按文件保留相对路径和键。 |
+| 对应的旧提取快照 | `snapshot` | 可选。仅与 dictionary 搭配。必须来自同一批旧词典，能核对 filepath、key、original、passage、pos。 |
+| 编译 HTML | `old_host`、`new_host` | 可选。若有对应版本的未压缩 HTML，建议填写。仅对照 tw-passagedata。压缩、缺段或前置 Mod 改写仍可能影响定位。 |
+
+先看 `doctor` 的实际解释器、旧包依赖和源版本。`MOD_OLD_VERSION_UNVERIFIED` 表示该旧包不会直接提供自动译文。`SOURCE_ONLY` 表示仅在源码位置上回放。未提供旧源码时仍可生成候选。遇到 CSV 重键或快照失配，可先执行 `run -c $c --no-dictionary` 只核对原包与源码，后面的 build 和 verify 也要带相同参数。
+
+## 3　看差异，先试少量词条
+
+`run` 会打印两个可编辑 CSV 的位置。`-pilot.csv` 按问题类型抽取最多 50 条可定位词条，完整审核副本还列出待处置的旧记录。两者独立，单次构建只读取显式传入的审核表。不要编辑 `runs` 下的基线文件。完整表和试验表不会自动合并。
+
+- 先看两个不同上下文的同文短词、一处新增、一处改写、一处迁移，再检查 title、placeholder 和同名脚本。`before_context`、`after_context` 是紧邻行的预览。
+- 只改 `action` 和 `translation` 两列，保存为 UTF-8 CSV，保留标题行。`accept` 使用表中唯一的候选，译文列留空。`approve` 使用手工填写的译文。`skip` 明确排除该目标及它映射的旧译。`retire` 仅允许用于确认失效的未映射旧记录。其余留空。需要重排时移动整行。
+- 若要先测已有的自动继承项，可省略 `--review`。明确传空审核表不会让未审核的词条生效。
+
+```powershell
+$review = 'D:\I18n\.dol-i18n\review\替换为屏幕显示的批次-pilot.csv'
+.\dol-i18n.cmd validate -c $c --review $review
+.\dol-i18n.cmd build -c $c --trial --probe --review $review
+```
+
+`review_actions` 应等于本次有效动作数。`--trial` 只装入已确认行。未解释旧项和省略目标留在本次输出的 `ledger.jsonl` 和 `omitted.jsonl` 中。未完成全部审核前，不应把这个包当作完整汉化。
+
+## 4　验证真实加载
+
+1. 在隔离的测试配置中用旧版与原包跑一次对照。记录游戏、加载器、依赖和 Mod 顺序，确认旧译本身可用。
+2. 在新版只启用一个同名汉化包。先试普通副本，核对固定界面、场景文本、可见属性和控制台错误，再换诊断副本。原包、普通包、探针包不能并排启用。不要把 demo 壳放进游戏。
+3. 在测试配置第一次加载诊断副本。等替换和界面加载完成，再在开发者控制台执行下列命令。先保留第一次导出，刷新同一页面后再次导出。不要为得到 miss 清理日常浏览器数据。
+
+```js
+await window.dolI18nProbe.save()
+```
+
+4. 使用 CLI 打印的诊断 ZIP 原路径和下载得到的两份 JSON。保留包旁的 `build.json`，移动包后可用 `--receipt` 指明原清单。
+
+```powershell
+$pkg = 'D:\I18n\替换为实际生成目录\ModI18N-trial-probe.mod.zip'
+.\dol-i18n.cmd verify -c $c --package $pkg
+.\dol-i18n.cmd verify -c $c --package $pkg --runtime 'D:\I18n\cold.json' --runtime 'D:\I18n\hot.json' --check-cache
+```
+
+单次观测只写一次 `--runtime`，不加 `--check-cache`。双次检查要求首次 miss、再次 hit，时间先后正确，环境和启用顺序相符。两次 hit 不能证明冷启动。若浏览器明确拒绝存储或导出，记录限制，不修改安全策略。
+
+**验收需同时核对页面。** `exact` 只表示所选目标的输入、字典签名及替换输出摘要相符，不能证明语义正确、实际可见或后续 Mod 没有再次覆盖。手查一处真实交互，确认页面状态与译文，刷新或重新进入后复核。最后切回原包进行回退检查。
+
+## 5　失败时从哪里查
+
+| 提示或文件 | 下一步 |
+|---|---|
+| `STALE_REVIEW` | 输入或规则版本有变。保留旧表，在新批次复核。 |
+| `CANDIDATE_COUNT` | 没有唯一候选。手填译文并用 approve。 |
+| `REVIEW_REQUIRED` | 常规构建有待审行或未解释旧项。先用 --trial 试验，保留缺口。 |
+| `EMPTY_OUTPUT` | 没有可用的安全译文。手工批准少量可定位行，检查旧版本号。 |
+| `TARGET_UNSAFE` | basename 冲突、宿主正文不符或类型未支持。查看 warnings.jsonl 和 rows.jsonl。 |
+| `BUILD_HASH` 或 `BUILD_BATCH` | 确认使用本批次生成的包、原包和清单。 |
+| `host_drift` | 对照编译 HTML、换行和前置 Mod。先在最小 Mod 组合下复核。 |
+| `dictionary_drift` | 核对包版本、实际缓存和目标签名，排查加载到旧包。 |
+| `unchanged` 或 `output_mismatch` | 替换器整段退回、位置错配或输出不同，查看 observation 路径下的差异记录。 |
+| `window.dolI18nProbe` 不存在，或 `phase` 不是 replaced | 检查是否选择了探针副本、版本门槛、earlyload 顺序和内部接口，保留错误日志。不能据此判定加载通过。 |
+| `BAD_CACHE` | 先另存自己修改的文件，再加 `--no-cache` 重算。中断后的首选是重复原命令。 |
+
+本机保留配置、批次号、build.json、运行时观测、Mod 组合及实测结论。分析目录含原文和译文，诊断记录含 Mod 名称、版本与摘要，均不要直接上传公共仓库。

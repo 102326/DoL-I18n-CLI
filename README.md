@@ -4,6 +4,8 @@
 
 **仓库只包含工具与自造中性样例。** 输入、译文、审核记录和构建产物都只留在本机。请在仓库之外或忽略的目录中放置真实资料。项目不会联网、启动游戏或执行输入包的脚本。
 
+[Windows 首次接入指南](docs/WINDOWS.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
+
 ## 从中性样例开始
 
 使用 Python 3.9 及以上版本，无需安装第三方 Python 包。Windows 在项目根目录运行以下命令。
@@ -27,7 +29,7 @@ macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用
 .\dol-i18n.cmd run
 ```
 
-`run` 默认只执行静态流程，输出批次目录与专用审核副本。可选的 `--dictionary` 指向 UTF-8 CSV 树、带上下文的提取 JSON 或 TypeB 词典。`--snapshot` 可指定旧 CSV 对应的提取 JSON 树。`--old-host` 和 `--new-host` 仅静态读取编译 HTML 的 tw-passagedata，不执行 HTML。配置文件内的相对路径以该文件为基准，命令行路径以工作目录为基准。
+`run` 默认只执行静态流程，输出批次目录、完整审核副本和最多 50 条的试验表。可选的 `--dictionary` 指向 UTF-8 CSV 树、带上下文的提取 JSON 或 TypeB 词典。`--snapshot` 可指定旧 CSV 对应的提取 JSON 树。`--old-host` 和 `--new-host` 仅静态读取编译 HTML 的 tw-passagedata，不执行 HTML。配置文件内的相对路径以该文件为基准，命令行路径以工作目录为基准。
 
 ```powershell
 .\dol-i18n.cmd run --build --trial --probe
@@ -36,7 +38,7 @@ macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用
 ```
 
 - `--trial` 只打包已确认的译文，遗漏项见 `omitted.jsonl` 和 `ledger.jsonl`。试验包不能代表完整翻译。
-- 常规构建要求所有目标已决定，且旧译记录有去向。只改审核副本的 `action`、`translation` 列。`approve` 批准填写的译文，`skip` 明确跳过目标，`retire` 仅用于退役确实不再适用的旧记录。未经确认请保留空白。
+- 常规构建要求所有目标已决定，且旧译记录有去向。只改审核副本的 `action`、`translation` 列。`approve` 批准填写的译文，`accept` 采用已核对的唯一候选，`skip` 明确跳过目标及其映射的旧记录，`retire` 仅用于退役确实不再适用的旧记录。未经确认请保留空白。
 - `--probe` 额外创建含本地诊断脚本的副本。普通包和诊断包同名，分开测试。换壳需要明文 ZIP，根目录含严格 JSON 格式的 `boot.json` 与 `i18n.json`。
 - 源码位置使用 UTF-16，自动校验精确命中与范围重叠。运行时加载、缓存、翻译语义和真实界面仍须独立验证。
 
@@ -49,7 +51,7 @@ macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用
 
 在隔离的本地测试环境内加载诊断包后，可从开发者控制台运行 `await window.dolI18nProbe.save()` 手动导出观测 JSON。记录包含 Mod 名称与版本、词条签名和段落哈希，不含原始正文。诊断依赖特定版本的内部接口，未捕获或对不上时不会判定通过。
 
-`--json` 提供结构化输出，`--events` 向 stderr 输出进度。退出码 0 表示请求操作成功，2 表示输入无效，3 表示审核或构建被阻断，4 表示校验不符，130 表示用户中断。运行 `python -B -m unittest discover -s tests -v` 可复跑测试。探针模拟测试需要 Node 22+。
+重复 `--runtime` 并加 `--check-cache` 可核对冷、热启动顺序。`--json` 提供结构化输出，`--events` 向 stderr 输出进度。退出码 0 表示请求操作成功，2 表示输入无效，3 表示审核或构建被阻断，4 表示校验不符，130 表示用户中断。运行 `python -B -m unittest discover -s tests -v` 可复跑测试。探针模拟测试需要 Node 22+。
 
 ## 来源与边界
 
