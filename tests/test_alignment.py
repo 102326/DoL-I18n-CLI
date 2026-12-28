@@ -241,5 +241,7 @@ class Alignment(unittest.TestCase):
             series([one,dict(two,started_at=1)],True)
         with self.assertRaises(Problem):
             series([two,two],True)
+        with self.assertRaisesRegex(Problem, "没有读到游戏版本"):
+            series([dict(one,game=""),dict(two,game="")],True)
         with self.assertRaises(Problem):
             series([one,dict(two,game="2.0")],True)

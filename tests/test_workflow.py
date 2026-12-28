@@ -155,10 +155,10 @@ class Workflow(unittest.TestCase):
             script=z.read(PROBE).decode()
         boot,payload=inspect_mod(probe)
         units=list(read_lines(Path(res["folder"])/"units.jsonl"))
-        for mode in ("cold","hot","skip","drift","stale","throw","unsupported","duplicate","swapped"):
+        for mode in ("cold","hot","skip","drift","stale","throw","unsupported","duplicate","swapped","version-gate"):
             with self.subTest(mode=mode):
                 request=dict(probe=script,dictionary=payload,units=units,version=boot["version"],
-                             game="2.0.0",mode=mode)
+                             game="9.1.0" if mode == "version-gate" else "2.0.0",mode=mode)
                 data=subprocess.check_output(["node",str(ROOT/"tests/probe.cjs")],
                                              input=json.dumps(request).encode())
                 self.assertNotIn("Open",data.decode())
@@ -172,6 +172,11 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(out["runtime"]["cache"],"hit" if mode=="hot" else "miss")
                 else:
                     self.assertEqual(out["code"],"RUNTIME_MISMATCH")
+                    if mode == "version-gate":
+                        self.assertIn("game_version", out["details"]["errors"])
+                        self.assertEqual(out["details"]["game"], "9.1.0")
+                        self.assertEqual(out["details"]["expected_game"], "=2.0.0")
+                        self.assertNotIn("version", out["details"]["errors"])
 
 
     def test_accept_one_candidate_and_skip(self):
@@ -236,3 +241,125 @@ class Workflow(unittest.TestCase):
         self.assertEqual(stats["review_actions"],0)
         self.assertEqual(self.cli("build","--review",sample,"--trial",code=3)["code"],
                          "NO_REVIEW_ACTION")
+
+    def test_prepare_project_and_verify_pinned_trial(self):
+        src = fixture(self.root / "素材")
+        cfg = self.root / "项目" / "pair.json"
+        args = ("prepare", "-c", cfg, "--old", src.old, "--new", src.new, "--mod", src.mod)
+        self.assertFalse(self.cli(*args, "--dry-run")["persisted"])
+        self.assertFalse(cfg.exists())
+        first = self.cli(*args)
+        check = first["prepared"]
+        self.assertEqual(check["profile"], "trial")
+        self.assertEqual(first["build"]["stats"]["selected"], 44)
+        self.assertTrue(cfg.exists())
+        before = cfg.read_bytes()
+        self.assertEqual(self.cli("doctor", "-c", cfg)["refs"], 50)
+        self.assertTrue(self.cli(*args)["cached"])
+        self.assertEqual(self.cli("prepare", "-c", cfg, "--old", src.new, code=2)["code"],
+                         "CONFIG_CONFLICT")
+        self.assertEqual(cfg.read_bytes(), before)
+        self.assertTrue(Path(check["checklist"]).is_file())
+        with Path(check["spot_check"]).open(encoding="utf-8-sig",newline="") as f:
+            picks = list(csv.DictReader(f))
+        self.assertEqual({x["translation"] for x in picks if x["original"] == "Open"},
+                         {"打开", "营业中"})
+        self.assertLessEqual(len(picks), 12)
+        observed = self.cli("verify", "-c", cfg, "--prepared")
+        self.assertTrue(observed["package"]["probe"])
+        self.assertEqual(observed["package"]["receipt"], "trial")
+        path = Path(observed["package"]["path"])
+        (path.parent/"build.json").unlink()
+        self.assertEqual(self.cli("verify", "-c", cfg, "--prepared", code=4)["code"],
+                         "PREPARED_RECEIPT")
+        self.cli("prepare", "-c", cfg)
+        (src.new / "game/a/menu.twee").write_text(":: Different\\nChanged\\n", encoding="utf-8")
+        self.assertEqual(self.cli("verify", "-c", cfg, "--prepared", code=4)["code"],
+                         "STALE_PREPARED")
+
+    def test_prepare_pilot_recovery_and_failure(self):
+        cfg = fixture(self.root)
+        res = self.cli("prepare")
+        pilot = Path(res["pilot_file"])
+        self.assertEqual(self.cli("prepare", "--pilot", code=3)["code"], "NO_REVIEW_ACTION")
+        self.assertEqual(self.cli("verify", "--prepared", code=4)["code"], "NO_PREPARED")
+        with pilot.open(encoding="utf-8-sig", newline="") as f:
+            items = list(csv.DictReader(f))
+        next(row for row in items if row["name"] == "MoveA")["action"] = "accept"
+        with pilot.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(items[0]))
+            writer.writeheader()
+            writer.writerows(items)
+        next_run = self.cli("prepare", "--pilot")
+        self.assertEqual(next_run["build"]["stats"]["selected"],45)
+        self.assertEqual(self.cli("verify", "--prepared")["package"]["entries"],45)
+        self.assertEqual(self.cli("verify", "--prepared", "--standalone", code=2)["code"],
+                         "RUNTIME_PROJECT")
+        self.assertEqual(self.cli("verify", "--prepared", "--pair", "a", "b", "--runtime", "c",
+                                  code=2)["code"], "ARGUMENT")
+        self.assertEqual(self.cli("prepare", "--pilot", "--review", pilot,code=2)["code"], "ARGUMENT")
+        self.assertEqual(self.cli("prepare", "--pilot", "--dry-run")["build"]["stats"]["selected"],45)
+
+    def test_prepare_blocked_leaves_review_without_empty_archive(self):
+        src = fixture(self.root / "src")
+        (src.old / "version").write_bytes(b"0.4.0")
+        err = self.cli("prepare", "--old", src.old, "--new", src.new, "--mod",src.mod,code=3)
+        self.assertEqual(err["code"], "EMPTY_OUTPUT")
+        self.assertTrue(Path(err["details"]["pilot_file"]).exists())
+        self.assertTrue((self.root/"dol-i18n.json").exists())
+        self.assertFalse((self.root/".dol-i18n"/"packages").exists())
+        self.assertEqual(self.cli("verify", "--prepared",code=4)["code"], "NO_PREPARED")
+        self.assertEqual(self.cli("prepare","--pilot",code=3)["code"],"NO_REVIEW_ACTION")
+
+    def test_prepare_first_typo_leaves_no_config(self):
+        src = fixture(self.root / "src")
+        err = self.cli("prepare","--old","missing", "--new",src.new,"--mod",src.mod,code=2)
+        self.assertEqual(err["code"],"MISSING_INPUT")
+        self.assertFalse((self.root/"dol-i18n.json").exists())
+        err = self.cli("prepare","--old",src.new, "--new",src.new,"--mod",src.mod,code=2)
+        self.assertEqual(err["code"],"SAME_SOURCE")
+        self.assertFalse((self.root/"dol-i18n.json").exists())
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for JS probe")
+    def test_prepared_observations_require_order_and_matching_package(self):
+        fixture(self.root)
+        result = self.cli("prepare")
+        probe = Path(result["build"]["artifacts"][1]["path"])
+        boot, payload = inspect_mod(probe)
+        with zipfile.ZipFile(probe) as z:
+            script = z.read(PROBE).decode()
+        files = []
+        for mode in ("cold", "hot"):
+            request = dict(probe=script, dictionary=payload, mode=mode, version=boot["version"],
+                           units=list(read_lines(Path(result["folder"])/"units.jsonl")), game="2.0.0")
+            output = subprocess.check_output(["node", str(ROOT/"tests/probe.cjs")],
+                                             input=json.dumps(request).encode())
+            path = self.root / (mode + ".json")
+            path.write_bytes(output)
+            files.append(path)
+        paired = self.cli("verify", "--prepared", "--pair", *files)
+        self.assertEqual(paired["runtime"]["entries"], {"exact": 44})
+        self.assertEqual(paired["runtime"]["cache"], ["miss", "hit"])
+        self.assertEqual(self.cli("verify", "--prepared", "--pair", *reversed(files),
+                                  code=4)["code"], "CACHE_SEQUENCE")
+        self.assertEqual(self.cli("verify", "--prepared", "--pair", files[0], files[0],
+                                  code=4)["code"], "CACHE_SEQUENCE")
+        hot = read_json(files[1])
+        hot["dictionary"] = "0"*64
+        write_json(files[1], hot)
+        failure = self.cli("verify", "--prepared", "--pair", *files, code=4)
+        self.assertIn("dictionary_tag", failure["details"]["errors"])
+
+    def test_no_probe_does_not_leave_partially_prepared_package(self):
+        cfg = fixture(self.root)
+        with zipfile.ZipFile(cfg.mod) as z:
+            members = {k: z.read(k) for k in z.namelist()}
+        boot = json.loads(members["boot.json"])
+        del boot["scriptFileList_earlyload"]
+        members["boot.json"] = json.dumps(boot)
+        with zipfile.ZipFile(cfg.mod, "w") as z:
+            for name, contents in members.items():
+                z.writestr(name, contents)
+        self.assertEqual(self.cli("prepare",code=3)["code"], "NO_EARLYLOAD")
+        self.assertFalse((cfg.output/"packages").exists())
+        self.assertEqual(self.cli("build","--trial")["build"]["stats"]["selected"], 44)

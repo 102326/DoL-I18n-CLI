@@ -2,7 +2,29 @@
 
 整个流程在本地完成。先复制要用的资料，保留原版、旧包和原存档。工具不会替你安装 Mod、启动游戏、清空浏览器存储或发布文件。
 
-## 1　准备
+## 快速接入
+
+下载 [源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip)，解压后在含 `dol-i18n.cmd` 的目录打开 PowerShell。只需要 Python 3.9+。使用两版源码目录或源码 ZIP，以及一个旧版明文 ModI18N 包。只有编译 HTML 时无法完成双版本源码对账。
+
+```powershell
+.\dol-i18n.cmd prepare --old 'D:\I18n\old' --new 'D:\I18n\new' --mod 'D:\I18n\old.mod.zip'
+```
+
+- 路径只填一次。默认配置是当前目录的 `dol-i18n.json`，复跑只需 `.\dol-i18n.cmd prepare`。已有配置不会被覆盖。另一对版本请在各命令都加 `-c 'D:\I18n\另一组\pair.json'`，每个项目用独立输出目录。
+- 第一次就有对应版本的未压缩编译 HTML 时，可加 `--new-host 'D:\I18n\new.html'`。它能提前核对正文和编译后的空白变化。已有配置也可直接编辑其中的 `new_host`。没有 HTML 时，首轮按源码回放，结合诊断结果判断实际差异。
+- 优先打开输出的 `next.txt`。它列出本次版本、依赖、试验副本位置及实测步骤。`spot-check.csv` 从已选择的译文中抽取最多 12 条，优先列出同文不同译、人工批准项和脚本。它只供核对，编辑请用 `-pilot.csv`。
+- 若提示 `EMPTY_OUTPUT`，先核对旧包 GameVersion 和两版 version 文件。也可在打印的 `-pilot.csv` 中审核少量可定位行，保存后执行 `.\dol-i18n.cmd prepare --pilot`。之后如需保留这些决定，每次重新准备都带 `--pilot`。只有明确指定的审核表会生效。
+- 在测试配置中依次核对原版和原包、新版和普通试验包、新版和诊断包。一次只能启用一个同名包。等待诊断版加载完成后，在控制台执行 `await window.dolI18nProbe.save()`。记录导出文件位置。刷新同一页，加载完成后重复一次。
+
+用实际的两份 JSON 路径替换下方示例。无需重命名。只有一份时用 `--runtime '实际路径.json'`，不判断冷热启动。
+
+```powershell
+.\dol-i18n.cmd verify --prepared --pair 'D:\I18n\cold.json' 'D:\I18n\hot.json'
+```
+
+这一步会校验当前项目的试验诊断包、清单、顺序及冷启动 miss 和热启动 hit。只执行 `verify --prepared` 时仅检查本地文件。最后仍要在界面检查文字、交互和回退。遇到加载限制请保留记录，不更改浏览器安全策略。
+
+## 1　可选的中性演练
 
 下载 [main 源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip)，解压到短路径，在有 `dol-i18n.cmd` 的目录打开 PowerShell。需要 Python 3.9 或更高版本。只有开发探针模拟测试才用到 Node。
 
@@ -13,7 +35,7 @@
 
 预期显示 50/50。示例目录必须是新目录。要完整模拟下面的流程，包括修改一行审核 CSV，可运行 `.\tools\windows-smoke.ps1`。若系统禁用脚本，直接使用下文的 CMD 命令即可。
 
-## 2　第一次接入
+## 2　分步接入或仅做静态对账
 
 建议先只给这三个路径。用实际路径替换示例。CLI 可读目录中的 `game/`、直接指向 `game`、或含源码的 ZIP。**只有编译 HTML 无法完成源码对账。**
 
@@ -78,6 +100,11 @@ $pkg = 'D:\I18n\替换为实际生成目录\ModI18N-trial-probe.mod.zip'
 
 | 提示或文件 | 下一步 |
 |---|---|
+| `CONFIG_CONFLICT` | 当前参数与已有项目不同，检查配置或为另一对输入新建独立项目。 |
+| `NO_PREPARED` 或 `STALE_PREPARED` | 当前项目未完成准备或输入已改变。复核配置和抽样表后重新执行 prepare。 |
+| `PREPARED_RECEIPT` | 当前试验包或清单缺失或有改动。保留副本，核对来源后再准备。 |
+| `GAME_UNOBSERVED` 或 `game_version` | 未读到版本或版本不一致。检查本次实际加载版本和包内 GameVersion。 |
+| `NO_EARLYLOAD` | 先核对旧壳脚本。仅静态或普通包可继续，无法按本流程判定诊断通过。 |
 | `STALE_REVIEW` | 输入或规则版本有变。保留旧表，在新批次复核。 |
 | `CANDIDATE_COUNT` | 没有唯一候选。手填译文并用 approve。 |
 | `REVIEW_REQUIRED` | 常规构建有待审行或未解释旧项。先用 --trial 试验，保留缺口。 |

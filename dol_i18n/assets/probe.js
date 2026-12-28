@@ -21,6 +21,8 @@
   }
   async function report() {
     await pending;
+    // readZipStream can return at the version gate before startReplace ever runs.
+    if (state.phase === "armed" || state.phase === "unsupported") describe();
     // The normal ModLoader cache is empty *during* earlyload. Read final order at export.
     const observation = JSON.parse(JSON.stringify(state));
     observation.capturedAt = Date.now();
@@ -29,7 +31,7 @@
         const mod = w.modUtils.getMod(name);
         return {name, version:String(mod?.version ?? mod?.bootJson?.version ?? "")};
       });
-      if (!observation.version && observation.phase === "replaced")
+      if (!observation.version)
         observation.version = observation.order.find(m => m.name === "ModI18N")?.version || "";
     } catch { observation.errors.push("mod_order_unavailable"); }
     return observation;

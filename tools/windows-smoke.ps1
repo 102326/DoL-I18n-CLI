@@ -15,7 +15,14 @@ try {
     $demo = Invoke-NeutralCli demo $work
     if ($demo.exact -ne 50) { throw 'Demo mismatch' }
     $config = Join-Path $work 'pair.json'
-    $null = Invoke-NeutralCli init -c $config --old "$work\v1" --new "$work\v2" --mod "$work\old.mod.zip"
+    $start = Invoke-NeutralCli prepare -c $config --old "$work\v1" --new "$work\v2" --mod "$work\old.mod.zip"
+    if ($start.build.stats.selected -ne 44 -or !(Test-Path -LiteralPath $start.prepared.checklist)) {
+        throw 'First run did not produce the trial or the local checklist'
+    }
+    $picks = Import-Csv -LiteralPath $start.prepared.spot_check -Encoding UTF8
+    if (@($picks | Where-Object { $_.original -eq 'Open' }).Count -ne 2) { throw 'Missing spot checks' }
+    $pin = Invoke-NeutralCli verify -c $config --prepared
+    if (!$pin.package.probe -or $pin.package.entries -ne 44) { throw 'Wrong trial selected' }
     $doctor = Invoke-NeutralCli doctor -c $config
     if ($doctor.refs -ne 50) { throw 'Old dictionary mismatch' }
     $analysis = Invoke-NeutralCli run -c $config
@@ -28,7 +35,7 @@ try {
     $rows | Export-Csv -LiteralPath $analysis.pilot_file -Encoding UTF8 -NoTypeInformation
     $validated = Invoke-NeutralCli validate -c $config --review $analysis.pilot_file
     if ($validated.validation.review_actions -ne 1) { throw 'Review not applied' }
-    $trial = Invoke-NeutralCli build -c $config --trial --probe --review $analysis.pilot_file
+    $trial = Invoke-NeutralCli prepare -c $config --pilot
     if ($trial.build.stats.selected -ne 45) { throw 'Trial mismatch' }
     foreach ($artifact in $trial.build.artifacts) {
         $result = Invoke-NeutralCli verify -c $config --package $artifact.path
@@ -36,7 +43,7 @@ try {
     }
     $full = Invoke-NeutralCli build -c $config --probe --review $demo.approved
     if ($full.build.stats.selected -ne 50) { throw 'Merge mismatch' }
-    Write-Output "OK: $($doctor.python) / $($doctor.encoding) / 45 trial / 50 merged"
+    Write-Output "OK: $($doctor.python) / $($doctor.encoding) / 44 prepared / 45 trial / 50 merged"
     Write-Output "Synthetic files: $work"
 } finally {
     [Console]::OutputEncoding = $priorEncoding

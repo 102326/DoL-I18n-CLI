@@ -17,6 +17,7 @@ from .review import finalize
 
 COMMANDS = {
     "init": "新建项目配置，不覆盖已有配置",
+    "prepare": "首次接入两版源码和旧包，保存配置，生成已核对条目的试验包",
     "doctor": "检查输入、版本、底库和原包",
     "run": "静态提取、对账和漏抓审计，可追加 --build",
     "extract": "生成或复用按文件及段落定位的提取记录",
@@ -57,7 +58,7 @@ def parser():
         for key in KEYS:
             sub.add_argument("--"+key.replace("_", "-"), metavar=key.upper())
         sub.add_argument("--dry-run", action="store_true", help="运行分析但不落盘")
-        if name != "init":
+        if name not in ("init", "prepare"):
             sub.add_argument("--sources-only", action="store_true", help="忽略词典和 Mod，仅分析源码")
             sub.add_argument("--no-dictionary", action="store_true", help="保留原包，跳过外部词典及快照")
         if name in ("init", "doctor"):
@@ -65,6 +66,11 @@ def parser():
         cache = sub.add_mutually_exclusive_group()
         cache.add_argument("--no-cache", action="store_true", help="重新生成分析结果")
         cache.add_argument("--resume", action="store_true", help="复用指纹一致的已完成分析（默认）")
+        if name == "prepare":
+            reviews = sub.add_mutually_exclusive_group()
+            reviews.add_argument("--pilot", action="store_true", help="使用本批次编辑过的抽样表")
+            reviews.add_argument("--review", type=Path, help="指定审核表 CSV/JSONL")
+            sub.set_defaults(trial=True, probe=True)
         if name in ("run", "build", "validate"):
             sub.add_argument("--review", type=Path, help="显式导入审核表 CSV/JSONL")
         if name == "run":
@@ -73,8 +79,13 @@ def parser():
             sub.add_argument("--trial", action="store_true", help="允许未完成的试验包，记录隔离项")
             sub.add_argument("--probe", action="store_true", help="额外生成可观测诊断副本")
         if name == "verify":
-            sub.add_argument("--package", type=Path, required=True, help="待验证的输出 ZIP")
-            sub.add_argument("--runtime", type=Path, action="append", help="浏览器诊断 JSON，可重复传入")
+            packages = sub.add_mutually_exclusive_group(required=True)
+            packages.add_argument("--package", type=Path, help="待验证的输出 ZIP")
+            packages.add_argument("--prepared", action="store_true", help="核对当前项目 prepare 生成的诊断包")
+            captures = sub.add_mutually_exclusive_group()
+            captures.add_argument("--runtime", type=Path, action="append", help="浏览器诊断 JSON，可重复传入")
+            captures.add_argument("--pair", nargs=2, type=Path, metavar=("COLD", "HOT"),
+                                  help="按顺序提供两次观测，自动核对缓存")
             sub.add_argument("--check-cache", action="store_true", help="核对一次 miss 后接一次 hit")
             sub.add_argument("--receipt", type=Path, help="默认读取包旁边的 build.json")
             sub.add_argument("--standalone", action="store_true", help="仅检查包结构，无需项目")
@@ -87,11 +98,16 @@ def dispatch(args, event):
         return demo(args.directory, event)
     if name == "init":
         return project(args, init=True)
+    if name == "verify" and args.pair:
+        args.runtime, args.check_cache = args.pair, True
     if name == "verify" and args.standalone:
-        require(not args.runtime and not args.receipt and not args.check_cache, "RUNTIME_PROJECT",
+        require(not args.runtime and not args.receipt and not args.check_cache and not args.prepared, "RUNTIME_PROJECT",
                 "运行时及清单校验需项目输入")
         return describe(args.package, Path(args.mod) if args.mod else None)[0]
     cfg = project(args)
+    if name == "prepare":
+        from .prepare import prepare
+        return prepare(cfg, args, event)
     if args.sources_only or args.no_dictionary:
         from dataclasses import replace
         cfg = replace(cfg, mod=None if args.sources_only else cfg.mod, dictionary=None, snapshot=None)
@@ -115,6 +131,10 @@ def dispatch(args, event):
         result["validation"] = stats
     elif name == "verify":
         event("verify")
+        if args.prepared:
+            from .prepare import prepared_package
+            require(not args.receipt, "PREPARED_RECEIPT", "--prepared 自动核对试验包及其原清单")
+            args.package = prepared_package(cfg.output, result["run"])
         pkg, targets = describe(args.package, cfg.mod, data["units"])
         version = result["sources"]["new"]["version"]
         require(not version or pkg["game_dep"] == "="+version,
@@ -122,19 +142,20 @@ def dispatch(args, event):
         pkg["receipt"] = verify_receipt(args.package, pkg, result["run"], cfg.mod, args.receipt)
         result["package"] = pkg
         if args.check_cache:
-            require(args.runtime and len(args.runtime) >= 2, "CACHE_INPUT",
-                    "请按顺序提供 --runtime cold.json --runtime hot.json")
+            require(args.runtime and len(args.runtime) == 2, "CACHE_INPUT",
+                    "缓存核对需要恰好两份观测，可用 --pair cold.json hot.json")
         if args.runtime:
             from .observe import observe
             observations = []
             for path in args.runtime:
                 evidence = observe(path, pkg, targets)
                 if not args.dry_run:
-                    dest = cfg.output/"observations"/result["run"][:20]/(hashfile(path)[:24]+".json")
+                    dest = cfg.output/"observations"/result["run"][:20]/(pkg["sha256"][:12]+"-"+hashfile(path)[:24]+".json")
                     write_json(dest, dict(package=pkg, observation=evidence))
                     evidence["record"] = str(dest)
                 require(evidence["passed"], "RUNTIME_MISMATCH", "运行时证据未通过，检查差异清单", 4,
                         source=str(path), observation=evidence.get("record"), errors=evidence["errors"],
+                        phase=evidence["phase"], game=evidence["game"], expected_game=pkg["game_dep"],
                         probe_errors=evidence["probe_errors"], entries=evidence["entries"],
                         differences=evidence["differences"][:10])
                 observations.append(evidence)
@@ -166,14 +187,34 @@ def human(name, result):
     if "review_file" in result:
         print("审核副本", result["review_file"])
         print("抽样副本", result["pilot_file"])
-    for key in ("validation", "package", "runtime"):
-        if key in result:
-            print(key, dumps(result[key], True))
+    if "validation" in result:
+        print("审核", dumps(result["validation"]))
+    if "package" in result:
+        pkg = result["package"]
+        print(f"静态回放通过  {pkg['mod_version']}  {pkg['entries']} 条  清单 {pkg['receipt']}")
+        if "runtime" not in result:
+            print("未提供浏览器观测，尚未验证加载。")
+    if "runtime" in result:
+        runtime = result["runtime"]
+        captures = runtime.get("observations", [runtime])
+        print(f"替换核对通过  {runtime['entries'].get('exact', 0)} 条  "
+              f"游戏 {captures[0]['game'] or '未读到'}  "
+              f"缓存 {' → '.join(str(c['cache']) for c in captures)}")
+        for capture in captures:
+            if "record" in capture:
+                print("观测记录", capture["record"])
+        print("还需在界面核对译文和实际操作，并确认回退。")
     if "build" in result:
         b = result["build"]
         print("构建", b["profile"], dumps(b["stats"]))
         for r in b["artifacts"]:
             print("诊断包" if r["probe"] else "普通包", r["path"])
+    if name == "prepare" and result.get("prepared"):
+        prep = result["prepared"]
+        print("项目配置", prep["config"])
+        print("实测清单", prep["checklist"])
+        print("抽查词条", prep["spot_check"])
+        print("试验包仅含已核准的条目。普通包和诊断包请分开启用。")
     if name == "demo":
         print("中性样例逐条核对 50/50，未启动游戏。")
     if not result["persisted"]:

@@ -122,7 +122,7 @@ def make_boot(base, game_version, version, probe=False):
     boot = dict(base, version=version, dependenceInfo=deps)
     if probe:
         require(boot.get("scriptFileList_earlyload"), "NO_EARLYLOAD",
-                "此壳没有 earlyload 脚本，无法在指定时机观测", 3)
+                "此壳没有 earlyload 脚本，无法接入诊断。只试普通包可用 build --trial", 3)
         boot["scriptFileList_earlyload"] = [PROBE] + list(boot["scriptFileList_earlyload"])
     return boot
 
@@ -232,6 +232,7 @@ def build(cfg, args, result, data):
     game = result["sources"]["new"]["version"]
     version = cfg.mod_version or f"v{game}-p0-{fingerprint[:12]}"
     boot = make_boot(original, game, version)
+    probe_boot = make_boot(original, game, version+"-probe", True) if args.probe else None
     require(snapshot(cfg)[0] == run, "INPUT_CHANGED", "构建前输入已改变，请重新对账", 3)
     profile = "trial" if args.trial else "merged"
     # Probe code and receipt are part of this build identity. A normal-only rebuild
@@ -243,7 +244,7 @@ def build(cfg, args, result, data):
     for probe in ([False, True] if args.probe else [False]):
         tag = profile + ("-probe" if probe else "")
         output = folder / f"ModI18N-{tag}.mod.zip"
-        target_boot = make_boot(original, game, version + ("-probe" if probe else ""), probe)
+        target_boot = probe_boot if probe else boot
         changes = {"boot.json": dumps(target_boot, True).encode("utf-8"), "i18n.json": raw}
         if probe:
             changes[PROBE] = _probe_data(fingerprint)

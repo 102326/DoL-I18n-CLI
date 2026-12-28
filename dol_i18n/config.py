@@ -40,9 +40,24 @@ class Project:
             require(self.old, "MISSING_OLD", "old_host 需搭配 old 使用")
 
 
+def _resolve(path, cfg, args=None):
+    result = {}
+    for k in KEYS:
+        cli = getattr(args, k, None)
+        value = cli if cli is not None else cfg.get(k)
+        require(value is None or isinstance(value, str), "CONFIG_VALUE", f"{k} 应为字符串")
+        if k in PATHS and value:
+            result[k] = ((Path.cwd() if cli else path.parent) / Path(value).expanduser()).resolve()
+        elif k in VALUES and value:
+            result[k] = value
+    result.setdefault("output", path.parent / ".dol-i18n")
+    return result
+
+
 def project(args, init=False):
     path = Path(args.config or "dol-i18n.json").resolve()
     cfg = {}
+    require(not path.exists() or path.is_file(), "CONFIG_FORMAT", f"配置路径必须是文件: {path}")
     if init:
         require(not path.exists(), "EXISTS", f"已存在配置，未覆盖: {path}")
     elif path.is_file():
@@ -54,20 +69,11 @@ def project(args, init=False):
             cfg = tomllib.loads(path.read_text(encoding="utf-8-sig"))
         else:
             cfg = read_json(path)
-    elif args.config:
+    elif args.config and getattr(args, "command", "") != "prepare":
         raise Problem("NO_CONFIG", f"配置文件不存在: {path}")
     require(isinstance(cfg, dict) and not set(cfg).difference(KEYS),
             "CONFIG_KEYS", f"配置字段仅支持 {', '.join(KEYS)}")
-    result = {}
-    for k in KEYS:
-        cli = getattr(args, k, None)
-        value = cli if cli is not None else cfg.get(k)
-        require(value is None or isinstance(value, str), "CONFIG_VALUE", f"{k} 应为字符串")
-        if k in PATHS and value:
-            result[k] = ((Path.cwd() if cli else path.parent) / Path(value).expanduser()).resolve()
-        elif k in VALUES and value:
-            result[k] = value
-    result.setdefault("output", path.parent / ".dol-i18n")
+    result = _resolve(path, cfg, args)
     if init:
         require(path.suffix.lower() == ".json", "CONFIG_FORMAT", "init 写入 .json 项目配置")
         data = {}
@@ -82,4 +88,9 @@ def project(args, init=False):
         if not args.dry_run:
             write_json(path, data)
         return {"config": str(path), "inputs": data}
-    return Project(**result)
+    resolved = Project(**result)
+    if getattr(args, "command", "") == "prepare" and path.exists():
+        saved = Project(**_resolve(path, cfg))
+        require(resolved == saved, "CONFIG_CONFLICT",
+                f"参数与 {path} 的内容不同。请编辑该配置，或用 -c 指定新文件。")
+    return resolved

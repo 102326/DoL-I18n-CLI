@@ -8,6 +8,7 @@ from .common import read_json, require
 def observe(path, package, targets):
     obj = read_json(path)
     require(isinstance(obj, dict) and obj.get("schema") == "dol-i18n/probe-1"
+            and isinstance(obj.get("game", ""), str)
             and isinstance(obj.get("targets"), list)
             and isinstance(obj.get("order"), list)
             and all(isinstance(m, dict) and isinstance(m.get("name"), str) for m in obj["order"])
@@ -31,7 +32,7 @@ def observe(path, package, targets):
     actual = {t["target"]: t for t in obj["targets"]}
     if len(actual) != len(obj["targets"]):
         errors.append("duplicate_runtime_target")
-    if set(actual)-set(targets) or obj.get("groups") != len(targets):
+    if set(actual)-set(targets) or (obj.get("phase") == "replaced" and obj.get("groups") != len(targets)):
         errors.append("unexpected_group")
     details = []
     counts = Counter()
@@ -52,6 +53,7 @@ def observe(path, package, targets):
             details.append(dict(name=expected["name"], kind=expected["kind"], reason=reason,
                                 count=expected["count"]))
     return dict(passed=not errors and not details, cache=obj.get("cache", "unknown"),
+                phase=obj.get("phase", ""), expected_game=package["game_dep"],
                 started_at=obj.get("startedAt"), captured_at=obj.get("capturedAt"),
                 protocol=obj.get("protocol","unknown"),
                 game=obj.get("game", ""), selection=obj["order"], errors=errors,
@@ -65,6 +67,7 @@ def series(observations, check_cache):
                and e.get("protocol") == first.get("protocol")
                for e in observations)
     if check_cache:
+        require(first["game"], "GAME_UNOBSERVED", "没有读到游戏版本，无法确认两次加载的版本", 4)
         require(same, "MOD_ORDER_CHANGED", "两次加载的游戏版本或 Mod 顺序发生变化", 4)
         require(modes[0] == "miss" and modes[1] == "hit", "CACHE_SEQUENCE",
                 "未观察到冷启动 miss 后紧接热启动 hit", 4, cache=modes)

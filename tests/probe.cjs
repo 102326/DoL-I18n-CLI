@@ -54,7 +54,7 @@ async function test({probe, dictionary, units, version, mode, game}) {
     })}
   };
   await vm.runInNewContext(probe,{window, TextEncoder, crypto:webcrypto});
-  if (mode!=="unsupported") {
+  if (mode!=="unsupported" && mode!=="version-gate") {
     const v = await runtime.I18NGetFromIDB();
     assert.equal(Boolean(v),mode==="hot");
     if (mode === "throw") await assert.rejects(runtime.startReplace(),/mock host/);

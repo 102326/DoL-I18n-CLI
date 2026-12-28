@@ -6,6 +6,22 @@
 
 [Windows 首次接入指南](docs/WINDOWS.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
+## Windows 快速验证
+
+下载 [源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/main.zip) 并解压。需要 Python 3.9+。在包含 `dol-i18n.cmd` 的目录打开 PowerShell，替换下方的三条路径。
+
+```powershell
+.\dol-i18n.cmd prepare --old 'D:\I18n\old' --new 'D:\I18n\new' --mod 'D:\I18n\old.mod.zip'
+```
+
+首次运行会保存配置，完成双版本静态对账，生成试验包、诊断副本和本地 `next.txt`。在独立测试配置中按清单核对原包与新版。一次只启用一个同名包。用诊断副本导出首次和刷新后的两份观测，再运行下列命令。若已有对应版本的未压缩编译 HTML，建议在首次准备时加 `--new-host`。
+
+```powershell
+.\dol-i18n.cmd verify --prepared --pair 'D:\I18n\cold.json' 'D:\I18n\hot.json'
+```
+
+没有可安全继承的译文时不会生成空包。按提示检查版本或填写抽样审核表，再运行 `.\dol-i18n.cmd prepare --pilot`。试验包可能只覆盖部分词条。详细步骤见 [Windows 指南](docs/WINDOWS.md)。
+
 ## 从中性样例开始
 
 使用 Python 3.9 及以上版本，无需安装第三方 Python 包。Windows 在项目根目录运行以下命令。
@@ -19,7 +35,7 @@ macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用
 
 示例创建两版各 50 条文本，自动继承 44 条，用预置审核答案补齐 6 条并核对每一条译文。示例包使用空壳，不能用作实际 Mod。
 
-## 本地项目
+## 分步执行
 
 仅使用有权处理的副本。以下路径、版本号均为占位示例。可直接指定含 `game/` 的项目目录、源码 ZIP 或 `game/` 目录。保留原始文件。
 
