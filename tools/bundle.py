@@ -4,7 +4,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = """__init__ __main__ audit cli common config demo dictionary diffs matching observe pack pipeline prepare
+SOURCES = """__init__ __main__ audit branches cli common config demo dictionary diffs matching observe pack pipeline prepare
 history macros pronouns review sampling sources validation extractors/__init__ extractors/base extractors/javascript
 extractors/rules extractors/twee""".split()
 

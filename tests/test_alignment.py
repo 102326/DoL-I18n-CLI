@@ -106,6 +106,104 @@ class Alignment(unittest.TestCase):
         path.write_bytes(('<tw-passagedata name="Desk">'+escape(body)+'</tw-passagedata>').encode())
         return path
 
+    def _branch(self, left, right, text="Check the register.", translated="查看登记簿。",
+                *, header=":: Desk", tags="", trusted=True, source="mod", old_host=True,
+                new_host=True, pos_delta=0):
+        self.source(header+"\n"+left+"\n", header+"\n"+right+"\n")
+
+        def host(label, body):
+            path = self.root/(label+".html")
+            html = ('<tw-storydata><tw-passagedata name="Desk" tags="'+tags+'">'+escape(body)+
+                    '</tw-passagedata></tw-storydata>')
+            path.write_bytes(html.encode())
+            return path
+
+        before = self.corpus(self.old, host("before", left) if old_host else None)
+        after = self.corpus(self.new, host("after", right) if new_host else None)
+        item = dict(f=text, t=translated, pN="Desk", pos=utf16(left[:left.index(text)])+pos_delta, extra=7)
+        refs = references([item])
+        refs[0]["source"] = source
+        rows, _ = compare(before, after, refs, trusted_version=trusted)
+        row = next((r for r in rows if r["original"] == text), None)
+        return row, rows, refs
+
+    def test_exclusive_branch_relocates_by_utf16_and_round_trips(self):
+        left = ('📚\n<<if $open>>\nQuiet morning.\n<<elseif $staff>>\n<<if $ready>>\n'
+                'Welcome.\nCheck the register.\nGoodbye.\n<</if>>\n<<else>>\nWait.\n<</if>>')
+        right = left.replace("Quiet morning.", "A very quiet morning.")
+        row, rows, refs = self._branch(left, right)
+        self.assertEqual((row["decision"], row["translation"]), ("auto", "查看登记簿。"))
+        self.assertEqual(row["branch_proof"], dict(block=3, arm=5, changed_arm=3, edit=4))
+        self.assertEqual(account(refs, rows)[0]["status"], "retained")
+        data = compile_payload({"typeB":{}}, rows, refs)
+        item, = data["typeB"][STORY]
+        self.assertEqual((item["pos"],item["extra"]),(utf16(right[:right.index(item["f"])]),7))
+        result, = replay(data,[dict(name="Desk",kind="passage",host="trimmed",body=right)]).values()
+        from dol_i18n.common import sha
+        self.assertEqual(result["after"], sha(right.replace(item["f"],item["t"])))
+
+    def test_branch_equal_neighbours_do_not_prove_actor_condition_or_data_flow(self):
+        left = ('<<if $open>>\nQuiet morning.\n<<else>>\n<<person1>>\n'
+                '<<set _count to 1>>\nWelcome.\nCheck the register.\nGoodbye.\n<</if>>')
+        positive = left.replace("Quiet morning.", "Busy morning.")
+        self.assertEqual(self._branch(left, positive)[0]["decision"], "auto")
+        for before, after in [
+            ("$open", "$staff"), ("person1", "person2"), ("1>>\nWelcome", "2>>\nWelcome"),
+            ("_count", "_limit"), ("person1", 'person1 "Sam"'), ("Quiet morning.", "<<his>> morning."),
+            ("Quiet morning.", "<<set $open to false>>"), ("Quiet morning.", "[[Morning|Lobby]]"),
+            ("Quiet morning.", "?his morning."), ("Quiet morning.", "Morning.\nQuiet."),
+        ]:
+            with self.subTest(before=before, after=after):
+                r = self._branch(left,left.replace(before,after))[0]
+                self.assertIn("context_changed",r["issues"])
+                self.assertNotIn("branch_proof",r)
+        for options in [dict(header=":: Desk [widget]"), dict(tags="widget"), dict(trusted=False),
+                        dict(source="dictionary"), dict(old_host=False), dict(new_host=False),
+                        dict(pos_delta=4), dict(translated="<<set $flag to 1>>登记簿。")]:
+            with self.subTest(options=options):
+                self.assertEqual(self._branch(left, positive, **options)[0]["decision"], "review")
+
+    def test_branch_proof_rejects_false_boundaries_and_repeated_targets(self):
+        left = '<<if $open>>\nQuiet morning.\n<<else>>\nWelcome.\nCheck the register.\nGoodbye.\n<</if>>'
+        for case in [
+            left.replace("<<else>>",""), left.replace("<</if>>",""),
+            left.replace("<<else>>","<<else>>\n<<else>>"),
+            left.replace("<<else>>",'<</if>>\n<<if $other>>'),
+            left.replace("<<else>>",'<<print "<<else>>">>'),
+            left.replace("Quiet morning.", "Quiet morning.\n<<if($active)>>"),
+            left.replace("<<else>>", "<<endif>>\n<<else>>"),
+            left.replace("<<else>>", "  <<else>> suffix"),
+            left.replace("Quiet morning.", "Check the register.\nQuiet morning."),
+            '<<widget "example">>\n'+left+'\n<</widget>>',
+            '<script>\n'+left+'\n</script>', '/*\n'+left+'\n*/',
+            '<<link "Go">>\n'+left+'\n<</link>>', '<<for $i to 0; $i lt 2; $i++>>\n'+left+'\n<</for>>',
+            '<<unknown>>\n'+left+'\n<</unknown>>', '[[\n'+left+'\n|Other]]',
+            '<<unknown>>\n'+left+'\n<<endunknown>>',
+            '<span title="\n'+left+'\n">', '<<set _s to `\n'+left+'\n`>>',
+        ]:
+            with self.subTest(case=case):
+                row, rows, refs = self._branch(case,case.replace("Quiet morning.", "Busy morning."))
+                self.assertEqual(account(refs, rows)[0]["status"], "unresolved")
+                if row:  # A comment may be omitted by the extractor altogether.
+                    self.assertEqual(row["decision"], "review")
+                    self.assertNotIn("branch_proof", row)
+
+    def test_branch_cannot_be_combined_with_another_edit_or_changed_call(self):
+        line = "<<He>> checks the register."
+        left = '<<if $open>>\nQuiet morning.\n<<else>>\nWelcome.\n'+line+'\nGoodbye.\n<</if>>'
+        right = left.replace("Quiet morning.", "Busy morning.")
+        target = "<<He>>查看登记簿。"
+        self.assertEqual(self._branch(left, right, line, target)[0]["decision"], "auto")
+        for after, translated in [
+            (right.replace("Welcome.", "Welcome back."), target),
+            (left.replace("Welcome.", "Welcome back."), target),
+            (right, "查看登记簿。"), (right, "<<He>>查看登记簿。//"),
+            (right, "<<He>>查看 ?his 登记簿。"), (right, '<<He "Sam">>查看登记簿。'),
+            (right, "登记簿前，<<He>>正在查阅。"),
+        ]:
+            with self.subTest(after=after, translated=translated):
+                self.assertEqual(self._branch(left, after, line, translated)[0]["decision"], "review")
+
     def test_exact_repeat_joins_records_by_utf16_and_round_trips(self):
         from dol_i18n.review import template
         text = "Open\n📚\nOpen\nOpen"

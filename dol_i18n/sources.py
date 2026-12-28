@@ -115,6 +115,7 @@ class StoryHTML(HTMLParser):
         self.current = None
         self.parts = []
         self.passages = {}
+        self.untagged = set()
         self.scripts = defaultdict(list)
         self.in_story = False
         self.in_script = False
@@ -124,6 +125,9 @@ class StoryHTML(HTMLParser):
             name = dict(attrs).get("name")
             require(name and name not in self.passages and self.current is None,
                     "HOST_PASSAGE", "编译 HTML 含空名称、嵌套或重复 Passage")
+            if (self.in_story and sum(k == "name" for k, _ in attrs) == 1
+                    and not any(k == "tags" and v != "" for k, v in attrs)):
+                self.untagged.add(name)
             self.current = name
             self.parts = []
         elif self.current:
@@ -208,6 +212,7 @@ class Unit:
     body: str
     host: str
     rows: list = field(default_factory=list)
+    untagged: bool = False
 
     def __post_init__(self):
         self.extra = astrals(self.body)
@@ -329,6 +334,8 @@ def extract(root, info, recorded, host_path=None, *, sampled=False):
                     corpus.warnings.append(dict(code="HOST_"+status.upper(), path=path,
                                                 kind=kind, name=name))
             u = Unit(path, kind, name, header, start+1, source, body, status)
+            if host and kind == "passage":
+                u.untagged = name in host.untagged
             cursor = 0
             for n in range(start, end):
                 line = lines[n]

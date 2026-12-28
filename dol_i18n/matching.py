@@ -5,7 +5,7 @@ from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 
-from . import pronouns
+from . import branches, pronouns
 from .common import dumps, sha, require, utf16
 from .sources import codepoint
 from .validation import PassageChecks
@@ -332,6 +332,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                            reviewed=(u.name for u in after.units if reviewed and u.kind == "passage"
                                      and u.host in pronouns.COMPILED))
     results = []
+    independent = {}
     for row in new.by_id.values():
         uid = row["id"]
         state, prior = pairs.get(uid, ("added", None))
@@ -385,6 +386,20 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                                 and not (v["raw"].get("js") or v["raw"].get("css")) for v in available))
             errors, proof = checks.inspect(row, variants[0], allow_pronouns=eligible)
             issues.extend(errors)
+        branch = None
+        if (state == "same" and issues == ["context_changed"] and trusted_version and has_old
+                and row["kind"] == "passage" and row["origin"] == prior["origin"] == "primary"
+                and not proof and len(available) == 1):
+            ref = available[0]
+            if (ref["source"] == "mod" and ref["format"] == "typeB" and ref.get("new_id") == uid
+                    and not (ref["raw"].get("js") or ref["raw"].get("css"))):
+                left, right = before.targets[target][0], after.targets[target][0]
+                if target not in independent:
+                    independent[target] = branches.siblings(left, right)
+                branch = branches.witness(independent[target], left, right, prior, row, variants[0])
+                if branch:
+                    issues.remove("context_changed")
+                    state = "independent_branch"
         if state == "same" and "context_changed" in issues:
             state = "context_changed"
         result = dict(row, state=state, issues=sorted(set(issues)),
@@ -395,6 +410,8 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                       decision="review" if issues else "auto")
         if proof:
             result["pronouns"] = proof
+        if branch:
+            result["branch_proof"] = branch
         results.append(result)
     if trusted_version and has_old:
         _resolve_repeats(old, new, results, links, used)
