@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import sys
 import zipfile
 from pathlib import Path
@@ -12,7 +11,7 @@ from . import __version__
 from .common import (Problem, SCHEMA, dumps, hashfile, read_json, require, write_json)
 from .config import KEYS, project
 from .demo import demo
-from .pack import build, describe
+from .pack import build, describe, verify_receipt
 from .pipeline import doctor, execute
 from .review import finalize
 
@@ -58,6 +57,9 @@ def parser():
         for key in KEYS:
             sub.add_argument("--"+key.replace("_", "-"), metavar=key.upper())
         sub.add_argument("--dry-run", action="store_true", help="运行分析但不落盘")
+        if name != "init":
+            sub.add_argument("--sources-only", action="store_true", help="忽略词典和 Mod，仅分析源码")
+            sub.add_argument("--no-dictionary", action="store_true", help="保留原包，跳过外部词典及快照")
         if name in ("init", "doctor"):
             continue
         cache = sub.add_mutually_exclusive_group()
@@ -72,7 +74,9 @@ def parser():
             sub.add_argument("--probe", action="store_true", help="额外生成可观测诊断副本")
         if name == "verify":
             sub.add_argument("--package", type=Path, required=True, help="待验证的输出 ZIP")
-            sub.add_argument("--runtime", type=Path, help="浏览器诊断 JSON")
+            sub.add_argument("--runtime", type=Path, action="append", help="浏览器诊断 JSON，可重复传入")
+            sub.add_argument("--check-cache", action="store_true", help="核对一次 miss 后接一次 hit")
+            sub.add_argument("--receipt", type=Path, help="默认读取包旁边的 build.json")
             sub.add_argument("--standalone", action="store_true", help="仅检查包结构，无需项目")
     return p
 
@@ -84,9 +88,15 @@ def dispatch(args, event):
     if name == "init":
         return project(args, init=True)
     if name == "verify" and args.standalone:
-        require(not args.runtime, "RUNTIME_PROJECT", "运行时校验需项目输入")
+        require(not args.runtime and not args.receipt and not args.check_cache, "RUNTIME_PROJECT",
+                "运行时及清单校验需项目输入")
         return describe(args.package, Path(args.mod) if args.mod else None)[0]
     cfg = project(args)
+    if args.sources_only or args.no_dictionary:
+        from dataclasses import replace
+        cfg = replace(cfg, mod=None if args.sources_only else cfg.mod, dictionary=None, snapshot=None)
+        require(not args.sources_only or name in ("extract","doctor","audit","compare","run","report"),
+                "SOURCES_ONLY", "此操作需要词典或原包")
     if name == "doctor":
         return doctor(cfg)
     if name == "run":
@@ -109,18 +119,30 @@ def dispatch(args, event):
         version = result["sources"]["new"]["version"]
         require(not version or pkg["game_dep"] == "="+version,
                 "WRONG_GAME", "包的 GameVersion 与新版输入不符", 4)
+        pkg["receipt"] = verify_receipt(args.package, pkg, result["run"], cfg.mod, args.receipt)
         result["package"] = pkg
+        if args.check_cache:
+            require(args.runtime and len(args.runtime) >= 2, "CACHE_INPUT",
+                    "请按顺序提供 --runtime cold.json --runtime hot.json")
         if args.runtime:
             from .observe import observe
-            evidence = observe(args.runtime, pkg, targets)
-            if not args.dry_run:
-                dest = cfg.output/"observations"/result["run"][:20]/(hashfile(args.runtime)[:24]+".json")
-                write_json(dest, dict(package=pkg, observation=evidence))
-                result["observation"] = str(dest)
-            require(evidence["passed"], "RUNTIME_MISMATCH", "运行时证据未通过，检查差异清单", 4,
-                    observation=result.get("observation"), errors=evidence["errors"],
-                    entries=evidence["entries"], differences=evidence["differences"][:10])
-            result["runtime"] = evidence
+            observations = []
+            for path in args.runtime:
+                evidence = observe(path, pkg, targets)
+                if not args.dry_run:
+                    dest = cfg.output/"observations"/result["run"][:20]/(hashfile(path)[:24]+".json")
+                    write_json(dest, dict(package=pkg, observation=evidence))
+                    evidence["record"] = str(dest)
+                require(evidence["passed"], "RUNTIME_MISMATCH", "运行时证据未通过，检查差异清单", 4,
+                        source=str(path), observation=evidence.get("record"), errors=evidence["errors"],
+                        probe_errors=evidence["probe_errors"], entries=evidence["entries"],
+                        differences=evidence["differences"][:10])
+                observations.append(evidence)
+            if len(observations) == 1:
+                result["runtime"] = observations[0]
+            else:
+                from .observe import series
+                result["runtime"] = series(observations,args.check_cache)
     return result
 
 
@@ -143,6 +165,7 @@ def human(name, result):
         print("分析目录", result["folder"])
     if "review_file" in result:
         print("审核副本", result["review_file"])
+        print("抽样副本", result["pilot_file"])
     for key in ("validation", "package", "runtime"):
         if key in result:
             print(key, dumps(result[key], True))
@@ -160,6 +183,7 @@ def human(name, result):
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
+    csv.field_size_limit(16 * 1024 * 1024)
     argv = sys.argv[1:] if argv is None else argv
     machine = "--json" in argv
     command = None

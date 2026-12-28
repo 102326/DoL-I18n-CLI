@@ -172,3 +172,67 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(out["runtime"]["cache"],"hit" if mode=="hot" else "miss")
                 else:
                     self.assertEqual(out["code"],"RUNTIME_MISMATCH")
+
+
+    def test_accept_one_candidate_and_skip(self):
+        fixture(self.root)
+        res=self.cli("run")
+        path=Path(res["pilot_file"])
+        with path.open(encoding="utf-8-sig",newline="") as stream:
+            items=list(csv.DictReader(stream))
+        self.assertEqual(len(items),6)
+        self.assertIn("before_context",items[0])
+        one=next(r for r in items if r["name"]=="MoveA")
+        one["action"]="accept"
+        other=next(r for r in items if r["name"]=="MoveB")
+        other["action"]="skip"
+        self.assertEqual(one["translation"],"")
+        write_lines(path.with_suffix(".jsonl"),[one,other])
+        out=self.cli("build","--trial","--review",path.with_suffix(".jsonl"))
+        self.assertEqual(out["build"]["stats"]["selected"],45)
+        self.assertEqual(out["build"]["stats"]["history"]["retired"],1)
+        one=dict(next(r for r in items if r["name"]=="AddA"),action="accept")
+        write_lines(path.with_suffix(".jsonl"),[one])
+        self.assertEqual(self.cli("validate","--review",path.with_suffix(".jsonl"),code=3)["code"],
+                         "CANDIDATE_COUNT")
+
+    def test_receipt_catches_missing_word(self):
+        result=self.cli("demo")
+        out=Path(result["build"]["artifacts"][0]["path"])
+        self.assertEqual(self.cli("verify","--package",out,"-c",result["config"])["package"]["receipt"],"merged")
+        with zipfile.ZipFile(out) as z:
+            data={name:z.read(name) for name in z.namelist()}
+        payload=json.loads(data["i18n.json"])
+        payload["typeB"][STORY].pop()
+        data["i18n.json"]=json.dumps(payload).encode()
+        with zipfile.ZipFile(out,"w") as z:
+            for name,body in data.items():
+                z.writestr(name,body)
+        self.assertEqual(self.cli("verify","--package",out,"-c",result["config"],code=4)["code"],
+                         "BUILD_HASH")
+
+    def test_filter_broken_secondary_dictionary(self):
+        cfg=fixture(self.root)
+        source=self.root/"dol-i18n.json"
+        write_json(source,dict(read_json(source),dictionary="missing"))
+        self.assertEqual(self.cli("doctor",code=2)["code"],"MISSING_INPUT")
+        self.assertEqual(self.cli("compare","--no-dictionary")["summary"]["decisions"]["auto"],44)
+        self.assertEqual(self.cli("audit","--sources-only")["summary"]["reference_count"],0)
+
+    def test_interrupted_write_restores_analysis(self):
+        fixture(self.root)
+        res=self.cli("run")
+        folder=Path(res["folder"])
+        (folder/"manifest.json").unlink()
+        (folder/"rows.jsonl").write_bytes(b"partial")
+        self.assertFalse(self.cli("run","--resume")["cached"])
+        self.assertEqual(len(list(read_lines(folder/"rows.jsonl"))),50)
+
+
+    def test_empty_review_is_not_an_approval(self):
+        fixture(self.root)
+        sample = self.cli("run")["pilot_file"]
+        stats = self.cli("validate","--review",sample)["validation"]
+        self.assertEqual(stats["review_actions"],0)
+        self.assertEqual(self.cli("build","--review",sample,"--trial",code=3)["code"],
+                         "NO_REVIEW_ACTION")

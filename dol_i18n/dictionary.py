@@ -116,18 +116,26 @@ def dictionaries(path, listing, source):
         with zipfile.ZipFile(path) as z:
             listing_names = set(members(z))
         if "boot.json" in listing_names:
+            require(source != "snapshot", "SNAPSHOT_FORMAT", "snapshot 需要带键 JSON 树")
             _, payload = inspect_mod(path)
             yield from from_mod(payload, source)
             return
     seen = 0
+    # ParaTranz exports may contain several encodings of the same tree.
+    names = list(listing)
+    if path.is_file() and path.suffix.lower() == ".zip":
+        names = listing_names
+    csv_tree = any("utf8" in PurePosixPath(f).parts[:-1] and f.lower().endswith(".csv") for f in names)
     for name, data in read_files(path, (".json", ".csv", ".jsonl"), listing):
         parts = PurePosixPath(name).parts
+        if csv_tree and "utf8" not in parts[:-1]:
+            continue
         if (set(parts) & ARCHIVES or any(p.startswith(".") for p in parts)
                 or parts[-1] in ("version", "merge_manifest.json", "manifest.json")):
             continue
-        if name.endswith(".csv"):
+        if name.lower().endswith(".csv"):
             rows = csvrows(data, name)
-        elif name.endswith(".jsonl"):
+        elif name.lower().endswith(".jsonl"):
             rows = (parse(line, name) for line in decode(data).splitlines() if line.strip())
         else:
             obj = parse(data, name)

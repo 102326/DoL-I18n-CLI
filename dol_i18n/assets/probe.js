@@ -7,6 +7,7 @@
   const state = {
     schema: "dol-i18n/probe-1", dictionary: "__DOL_DICTIONARY_HASH__",
     phase: "armed", cache: "unknown", version: "", order: [], targets: [],
+    startedAt: Date.now(), protocol: w.location?.protocol || "unknown",
     game: "", errors: [], calls: 0, runs: 0
   };
   let pending = Promise.resolve();
@@ -22,6 +23,7 @@
     await pending;
     // The normal ModLoader cache is empty *during* earlyload. Read final order at export.
     const observation = JSON.parse(JSON.stringify(state));
+    observation.capturedAt = Date.now();
     try {
       observation.order = Array.from(w.modUtils.getModListNameNoAlias(), name => {
         const mod = w.modUtils.getMod(name);
@@ -36,6 +38,7 @@
     report,
     async save() {
       const obj = await report();
+      if (obj.phase === "replacing") throw new Error("Replacement in progress. Retry after loading.");
       const link = document.createElement("a");
       const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], {type:"application/json"}));
       link.href = url;

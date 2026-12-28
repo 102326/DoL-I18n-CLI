@@ -1,14 +1,14 @@
 """Construct a fresh local package by changing a very small set of ZIP members."""
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from copy import copy
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from pkgutil import get_data
 import re
 import zipfile
 
-from .common import (OUTPUT, STORY, Problem, atomic, dumps, hashfile, members,
+from .common import (OUTPUT, STORY, atomic, dumps, hashfile, members, read_json,
                      require, sha, utf16, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, typeb
 from .review import finalize
@@ -190,11 +190,37 @@ def describe(candidate, base=None, units=None):
     return result, targets
 
 
+def verify_receipt(candidate, report, run, base, receipt=None):
+    """A valid ZIP can still have lost most of the dictionary after leaving this tool."""
+    path = receipt or candidate.parent/"build.json"
+    if not receipt and not path.exists():
+        return "untracked"
+    record = read_json(path)
+    require(isinstance(record, dict) and record.get("run") == run and
+            isinstance(record.get("artifacts"), list),
+            "BUILD_BATCH", "构建清单与输入或规则版本不一致，请按本批次重新构建", 4)
+    if base:
+        require(hashfile(base) == record.get("mod"), "BUILD_BASE", "原壳与构建清单不符", 4)
+    matches = [x for x in record["artifacts"] if isinstance(x,dict) and
+               x.get("sha256") == report["sha256"] and
+               x.get("dictionary_sha256") == report["dictionary_sha256"] and
+               x.get("entries") == report["entries"]]
+    require(len(matches) == 1 and record.get("profile") in ("merged","trial"),
+            "BUILD_HASH", "文件或词条数与生成清单不符，可能被修改或漏项", 4)
+    return record["profile"]
+
+
 def build(cfg, args, result, data):
     from .pipeline import snapshot
     require(cfg.mod, "MISSING_MOD", "构建需要 --mod 指向旧版明文 ModI18N ZIP")
     run = result["run"]
+    review_hash = hashfile(args.review) if args.review else None
     ledger, stats = finalize(run, data["rows"], data["refs"], args.review)
+    require(not args.review or hashfile(args.review) == review_hash, "REVIEW_CHANGED",
+            "读取过程中审核表变化，请关闭编辑器保存后重跑", 3)
+    require(not args.review or stats["review_actions"] or
+            not (stats["pending"] or stats["unexplained"]), "NO_REVIEW_ACTION",
+            "提供的审核文件没有生效操作。请填写 action，或去掉 --review 仅用自动继承项", 3)
     require(args.trial or (stats["pending"] == 0 and stats["unexplained"] == 0),
             "REVIEW_REQUIRED", "尚有待审目标或未解释旧词条。可先 --trial 输出不完整测试副本", 3,
             **stats)
@@ -208,7 +234,10 @@ def build(cfg, args, result, data):
     boot = make_boot(original, game, version)
     require(snapshot(cfg)[0] == run, "INPUT_CHANGED", "构建前输入已改变，请重新对账", 3)
     profile = "trial" if args.trial else "merged"
-    build_id = sha(dumps([profile, boot, fingerprint, ledger]))[:16]
+    # Probe code and receipt are part of this build identity. A normal-only rebuild
+    # must not make a previous diagnostic copy lose its matching receipt.
+    build_id = sha(dumps([profile, boot, fingerprint, ledger, review_hash,
+                          sha(_probe_data(fingerprint)) if args.probe else None]))[:16]
     folder = cfg.output/"packages"/run[:20]/build_id
     artifacts = []
     for probe in ([False, True] if args.probe else [False]):
@@ -233,6 +262,6 @@ def build(cfg, args, result, data):
         write_lines(folder/"omitted.jsonl", (r for r in data["rows"] if not r["translation"]))
         write_json(folder/"build.json", dict(run=run, profile=profile, artifacts=artifacts,
                                             stats=stats, mod=hashfile(cfg.mod),
-                                            review=hashfile(args.review) if args.review else None))
+                                            review=review_hash))
     return dict(profile=profile, stats=stats, artifacts=artifacts, directory=str(folder),
                 dictionary_sha256=fingerprint, persisted=not args.dry_run)

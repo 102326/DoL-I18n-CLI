@@ -1,15 +1,14 @@
 """Content-addressed, local-only analysis. Recheck inputs before reusing a result."""
 from __future__ import annotations
 
-import os
+from pkgutil import get_data
 import platform
+import sys
 import shutil
-import tempfile
 from collections import Counter
-from pathlib import Path
 
 from . import __version__
-from .common import (SCHEMA, RULES, dumps, hashfile, sha, read_json, read_lines,
+from .common import (SCHEMA, RULES, atomic, dumps, hashfile, sha, read_json, read_lines,
                      require, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, read_references
 from .matching import compare, account
@@ -41,7 +40,11 @@ def snapshot(cfg):
             files[key] = hashfile(path)
     # Names matter for a single-file dictionary or source, not just bytes.
     names = {k: getattr(cfg, k).name for k in files if getattr(cfg, k).is_file()}
-    state = dict(schema=SCHEMA, version=__version__, rules=RULES, inputs=files,
+    rule_files = ("extractors/base", "extractors/javascript", "extractors/twee",
+                  "extractors/rules", "extractors/__init__", "audit", "sources",
+                  "matching", "dictionary", "validation", "review", "pipeline", "common")
+    rule_hash = sha("".join(sha(get_data("dol_i18n", name+".py")) for name in rule_files))
+    state = dict(schema=SCHEMA, version=__version__, rules=RULES, rule_sha256=rule_hash, inputs=files,
                  sources=versions, names=names)
     run = sha(dumps(state))
     return run, state
@@ -68,7 +71,8 @@ def doctor(cfg):
     refs = read_references(cfg, state["inputs"], payload)
     return dict(run=run, sources=state["sources"], notes=notes, refs=len(refs),
                 mod_version=boot["version"] if boot else None, game_dep=game_dep(boot or {}),
-                python=platform.python_version(), output=str(cfg.output))
+                python=platform.python_version(), executable=sys.executable, encoding=sys.stdout.encoding,
+                output=str(cfg.output))
 
 
 def _unit_row(unit):
@@ -105,6 +109,22 @@ def analyze(cfg, state, event):
     refs = read_references(cfg, inputs, payload)
     rows, retired = compare(old, new, refs, trusted, bool(cfg.old))
     ledger = account(refs, rows)
+    # A small line preview avoids exporting the whole old source to the reviewer.
+    # Include nearby macros even when the primary extractor excluded them.
+    todo = [r for r in rows if r["decision"] == "review"]
+    for side, occurrence, context in ((old, "old_id", "before_context"), (new, "id", "after_context")):
+        by_id = {r[occurrence]: r for r in todo if r[occurrence]}
+        for r in todo:
+            r[context] = ""
+        for unit in side.units:
+            lines = unit.source.splitlines()
+            for r in unit.rows:
+                if r["id"] not in by_id:
+                    continue
+                i = r["line"] - unit.first
+                prev = lines[i-1].strip()[:120] if i else unit.header[:120]
+                nxt = lines[i+1].strip()[:120] if i+1 < len(lines) else ""
+                by_id[r["id"]][context] = prev + "  […]  " + nxt
     data = dict(old=list(old.rows()), rows=rows, retired=retired, refs=refs,
                 ledger=ledger, audit=audit, warnings=warnings,
                 units=[_unit_row(u) for u in new.units])
@@ -114,6 +134,10 @@ def analyze(cfg, state, event):
                    decisions=dict(Counter(r["decision"] for r in rows)),
                    history=dict(Counter(r["status"] for r in ledger)),
                    reference_count=len(refs),
+                   pending_chars=sum(len(r["original"]) for r in todo),
+                   review_reasons=dict(Counter(s for r in todo for s in r["issues"])),
+                   legacy_sources={k:dict(Counter(t["status"] for t in ledger if t["source"]==k))
+                                   for k in sorted({t["source"] for t in ledger})},
                    audit=dict(Counter(a["state"] for a in audit if a["side"] == "new")),
                    warnings=dict(Counter(w["code"] for w in warnings)),
                    host="compiled_passages" if cfg.new_host else "source_only")
@@ -127,7 +151,8 @@ def report_files(folder):
 
 def checked(folder, run):
     manifest = read_json(folder/"manifest.json")
-    require(manifest.get("run") == run and sha(dumps(manifest["state"])) == run,
+    require(isinstance(manifest,dict) and isinstance(manifest.get("files"),dict)
+            and manifest.get("run") == run and sha(dumps(manifest.get("state"))) == run,
             "BAD_MANIFEST", "分析清单不匹配，请使用 --no-cache 重算", 3)
     for name in [t+".jsonl" for t in TABLES] + ["summary.json","review.csv","review.jsonl"]:
         file = folder / name
@@ -165,12 +190,14 @@ def execute(cfg, args, event, need=()):
     result = dict(run=run, cached=cached, sources=state["sources"], summary=summary,
                   folder=str(folder), persisted=cached or not args.dry_run)
     if not args.dry_run:
-        write_json(cfg.output/"current.json", result)
         review_path = cfg.output/"review"/(run[:20]+".csv")
         if not review_path.exists():
-            review_path.parent.mkdir(exist_ok=True)
-            with review_path.open("xb") as dest:
-                with (folder/"review.csv").open("rb") as src:
-                    shutil.copyfileobj(src, dest)
+            atomic(review_path, lambda p: shutil.copyfile(folder/"review.csv", p))
         result["review_file"] = str(review_path)
+        pilot = review_path.with_name(run[:20]+"-pilot.csv")
+        if not pilot.exists():
+            from .review import pilot_items
+            export(pilot, pilot_items(read_lines(folder/"review.jsonl")))
+        result["pilot_file"] = str(pilot)
+        write_json(cfg.output/"current.json", result)
     return result, data

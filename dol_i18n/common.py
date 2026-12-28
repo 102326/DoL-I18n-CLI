@@ -141,6 +141,7 @@ def members(z):
     total = 0
     entries = {}
     for info in z.infolist():
+        require(info.filename == info.orig_filename, "UNSAFE_PATH", "ZIP 成员名含非法字符")
         name = safe_name(info.filename)
         require(name.casefold() not in seen, "ZIP_DUPLICATE", f"ZIP 成员重复: {name}")
         seen.add(name.casefold())
@@ -157,13 +158,16 @@ def members(z):
 
 
 def path_entries(root, suffixes):
-    for base, dirs, files in os.walk(root, onerror=lambda e: (_ for _ in ()).throw(e)):
+    def fail(error):
+        raise error
+    for base, dirs, files in os.walk(root, onerror=fail):
         dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules", ".dol-i18n", "__pycache__"))
+        file_names = set(files)
         for name in dirs + sorted(files):
             p = Path(base) / name
             require(not p.is_symlink() and not getattr(p, "is_junction", lambda: False)(),
                     "LINK_INPUT", f"不读取链接: {p}")
-            if name in files and (name.lower().endswith(suffixes) or name == "version"):
+            if name in file_names and (name.lower().endswith(suffixes) or name == "version"):
                 yield safe_name(p.relative_to(root).as_posix()), p
 
 
@@ -172,7 +176,7 @@ def utf16(s):
 
 
 def normalize_version(value):
-    v = str(value).strip().lstrip("vV")
+    v = re.sub("^[vV]", "", str(value).strip())
     require(re.fullmatch(r"[0-9]+(?:\.[0-9A-Za-z_]+){1,6}(?:[-+][0-9A-Za-z._-]+)?", v),
             "VERSION_FORMAT", f"请明确提供游戏版本号，当前为 {value!r}")
     return v

@@ -62,11 +62,10 @@ def project(args, init=False):
     for k in KEYS:
         cli = getattr(args, k, None)
         value = cli if cli is not None else cfg.get(k)
+        require(value is None or isinstance(value, str), "CONFIG_VALUE", f"{k} 应为字符串")
         if k in PATHS and value:
-            require(isinstance(value, str), "CONFIG_VALUE", f"{k} 应为路径字符串")
             result[k] = ((Path.cwd() if cli else path.parent) / Path(value).expanduser()).resolve()
         elif k in VALUES and value:
-            require(isinstance(value, str), "CONFIG_VALUE", f"{k} 应为版本字符串")
             result[k] = value
     result.setdefault("output", path.parent / ".dol-i18n")
     if init:

@@ -52,5 +52,25 @@ def observe(path, package, targets):
             details.append(dict(name=expected["name"], kind=expected["kind"], reason=reason,
                                 count=expected["count"]))
     return dict(passed=not errors and not details, cache=obj.get("cache", "unknown"),
+                started_at=obj.get("startedAt"), captured_at=obj.get("capturedAt"),
+                protocol=obj.get("protocol","unknown"),
                 game=obj.get("game", ""), selection=obj["order"], errors=errors,
                 probe_errors=obj.get("errors"), entries=dict(counts), differences=details)
+
+
+def series(observations, check_cache):
+    first = observations[0]
+    modes = [e["cache"] for e in observations]
+    same = all(e["selection"] == first["selection"] and e["game"] == first["game"]
+               and e.get("protocol") == first.get("protocol")
+               for e in observations)
+    if check_cache:
+        require(same, "MOD_ORDER_CHANGED", "两次加载的游戏版本或 Mod 顺序发生变化", 4)
+        require(modes[0] == "miss" and modes[1] == "hit", "CACHE_SEQUENCE",
+                "未观察到冷启动 miss 后紧接热启动 hit", 4, cache=modes)
+        times = [(e.get("started_at"),e.get("captured_at")) for e in observations]
+        require(all(type(a) is int and type(b) is int and a <= b for a,b in times)
+                and all(b <= c and a < c for (a,b),(c,d) in zip(times,times[1:])),
+                "CACHE_TIMING", "采集时间缺失或顺序异常，建议每次启动后先导出再刷新", 4)
+    return dict(passed=True, cache=modes, same_environment=same, entries=first["entries"],
+                observations=observations)

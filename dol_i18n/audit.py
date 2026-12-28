@@ -11,13 +11,27 @@ DISPLAY = re.compile(r"\b(?:textContent|innerText|innerHTML|outerHTML|title|hint
 MACRO = re.compile(r"<<(.*?)>>")
 DISPLAY_MACRO = re.compile(r"^(?:link\w*|button|textbox|option|label|note|dialog|print|=|-|"
                            r"radio\w*|cycle|tooltip|numberbox|capturetext)(?:\s|$)", re.I)
-STRING = re.compile(r"""(["'`])((?:\\.|(?!\1).)*)\1""")
+STRING = re.compile(r"""(["'`])((?:\\.|(?!\1)[^\\])*)\1""")
 LETTERS = re.compile(r"[a-zA-Z\u3400-\u9fff]")
 COMMENT = re.compile(r"<!--.*?-->|/\*.*?\*/|/%.*?%/|<style\b[^>]*>.*?</style\s*>", re.I | re.S)
 
 
 def blank(m):
     return re.sub(r"[^\n]", " ", m.group())
+
+
+# Preserve literal strings and line positions. Suppress comments and likely regex
+# literals before looking for user-facing strings. This is not a JS parser.
+JS_PART = re.compile(
+    r"""(?P<quote>["'`])(?:\\[\s\S]|(?!(?P=quote))[^\\])*(?P=quote)"""
+    r"|(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)"
+    r"|(?P<regex>(?:^|[=(:,;!&|?{}\[]|\breturn)\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n\[])+/[a-z]*)",
+    re.M
+)
+
+
+def mask_script(text):
+    return JS_PART.sub(lambda m: m.group() if m["quote"] else blank(m), text)
 
 
 class Attributes(HTMLParser):
@@ -34,7 +48,7 @@ class Attributes(HTMLParser):
 
 def audit_unit(unit):
     covered = {row["line"] for row in unit.rows}
-    stripped = COMMENT.sub(blank, unit.source)
+    stripped = mask_script(unit.source) if unit.kind == "js" else COMMENT.sub(blank, unit.source)
     html = Attributes()
     if unit.kind == "passage" and "<" in stripped:
         try:
@@ -53,6 +67,8 @@ def audit_unit(unit):
         if "<<script" in line:
             script = True
         if unit.kind in ("js", "css") or script:
+            if script:
+                line = mask_script(line)
             if not stripped_line.startswith(("//", "/*", "*")):
                 literals = [m.group(2) for m in STRING.finditer(line) if LETTERS.search(m.group(2))]
                 if literals and (DISPLAY.search(line) or unit.kind == "css" and "content:" in line):

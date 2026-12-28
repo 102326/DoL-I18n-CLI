@@ -272,7 +272,7 @@ def extract(root, info, recorded, host_path=None):
                     u.rows.append(dict(id=uid, path=path, kind=kind, name=name, line=n+1,
                                        key=f"{n+1}_{suffix}|" if suffix else "",
                                        original=en, position=pos, pos=runtime_pos,
-                                       context=u.context, host=status))
+                                       context=u.context, host=status, body_hash=u.body_hash))
                 cursor += len(line)
             corpus.add(u)
             corpus.audit.extend(audit_unit(u))

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 from collections import Counter, defaultdict
-from pathlib import Path
 
 from .common import (Problem, read_lines, require, safe_cell, utf16, write_csv,
                      write_lines)
@@ -11,8 +10,8 @@ from .matching import account
 from .validation import check
 
 FIELDS = ("run", "id", "action", "translation", "path", "name", "line", "original",
-          "previous", "candidates", "issues")
-HARD = {"target_collision", "host_mismatch"}
+          "previous", "candidates", "issues", "before_context", "after_context")
+HARD = {"target_collision", "host_mismatch", "unsupported_target"}
 
 
 def template(run, rows, refs, ledger):
@@ -22,13 +21,36 @@ def template(run, rows, refs, ledger):
         yield dict(run=run, id=row["id"], action="", translation="", path=row["path"],
                    name=row["name"], line=row["line"], original=row["original"],
                    previous=row["previous"], candidates=" | ".join(row["candidates"]),
-                   issues=",".join(row["issues"]))
+                   issues=",".join(row["issues"]),
+                   before_context=row.get("before_context",""), after_context=row.get("after_context",""))
     for ref, rec in zip(refs, ledger):
         if rec["status"] == "unresolved" and not rec["destination"]:
             yield dict(run=run, id=ref["id"], action="", translation="",
                        path=ref["path"] or ref["filename"], name=ref["name"], line="",
                        original=ref["original"], previous="", candidates=ref["translation"],
-                       issues="legacy_unmapped,"+(ref["reason"] or "no_match"))
+                       issues="legacy_unmapped,"+(ref["reason"] or "no_match"),
+                       before_context="", after_context="")
+
+
+def pilot_items(records, limit=50):
+    """Round-robin through issue types. Keep retirements in the complete review only."""
+    groups = defaultdict(list)
+    for item in records:
+        issues = set(item["issues"].split(","))
+        if item["id"].startswith("ref-") or HARD.intersection(issues) or "possible_nontext" in issues:
+            continue
+        group = next((code for code in ("edited", "moved", "audit_only", "added",
+                      "ambiguous", "translation_conflict", "context_changed") if code in issues), "other")
+        if len(groups[group]) < limit:
+            groups[group].append(item)
+    emitted = 0
+    for i in range(limit):
+        for group in groups.values():
+            if i < len(group):
+                yield group[i]
+                emitted += 1
+                if emitted == limit:
+                    return
 
 
 def export(path, items):
@@ -95,6 +117,11 @@ def apply(run, rows, refs, path):
                 actual = safe_cell(actual)
             require(field not in item or item[field] == actual, "REVIEW_DRIFT",
                     f"{key} 的 {field} 已被改动", 3)
+        if action == "accept":
+            require(not value and len(row["candidates"]) == 1, "CANDIDATE_COUNT",
+                    f"{key} 需要唯一候选且保留 translation 为空", 3)
+            value = row["candidates"][0]
+            action = "approve"
         if action == "skip":
             require(not value, "BAD_SKIP", f"{key} skip 时译文需留空", 3)
             row.update(translation="", decision="skipped")
@@ -106,7 +133,7 @@ def apply(run, rows, refs, path):
                     f"{key} 译文校验失败: {', '.join(errors)}", 3, issues=errors)
             row.update(translation=value, decision="approved")
         else:
-            raise Problem("BAD_ACTION", f"{key} 需要 approve 或 skip", 3)
+            raise Problem("BAD_ACTION", f"{key} 需要 approve、accept 或 skip", 3)
     return retired
 
 
@@ -128,6 +155,7 @@ def finalize(run, rows, refs, path=None):
     ledger = account(refs, rows, retired)
     counts = Counter(r["decision"] for r in rows)
     history = Counter(r["status"] for r in ledger)
-    return ledger, dict(decisions=dict(counts), history=dict(history),
+    actions = counts["approved"] + counts["skipped"] + len(retired)
+    return ledger, dict(decisions=dict(counts), history=dict(history), review_actions=actions,
                         selected=counts["approved"] + counts["auto"],
                         pending=counts["review"], unexplained=history["unresolved"])

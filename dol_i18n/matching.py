@@ -1,12 +1,11 @@
 """Align occurrences, never a global English-to-translation map."""
 from __future__ import annotations
 
-import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 
-from .common import dumps, sha, require
+from .common import dumps, sha, require, utf16
 from .sources import codepoint
 from .validation import check
 
@@ -37,7 +36,7 @@ def add_audit_rows(corpus):
                 uid = sha(dumps([u.path, u.kind, u.name, i, pos, en, u.context]))[:24]
                 u.rows.append(dict(id=uid, path=u.path, kind=u.kind, name=u.name, line=i,
                                    key="", original=en, position=pos, pos=u.locate(en, pos),
-                                   context=u.context, host=u.host, origin="audit"))
+                                   context=u.context, host=u.host, body_hash=u.body_hash, origin="audit"))
             offset += len(raw)
         u.rows.sort(key=lambda x: x["position"])
 
@@ -54,6 +53,7 @@ class Index:
             self.add(row)
 
     def add(self, row):
+        require(row["id"] not in self.by_id, "OCCURRENCE_ID", "出现重复定位 ID", 3)
         self.by_id[row["id"]] = row
         self.by_path[row["path"], row["original"]].append(row)
         self.by_target[row["kind"], row["name"], row["original"]].append(row)
@@ -69,7 +69,7 @@ class Index:
         if path:
             values = self.by_path.get((path, en), ())
             if pn:
-                values = [v for v in values if v["name"] == pn]
+                values = [v for v in self.by_target.get((ref["kind"], pn, en), ()) if v["path"] == path]
             if ref["pos"] is not None and pn:
                 exact = [v for v in values if v["position"] == ref["pos"]]
                 if len(exact) == 1:
@@ -120,7 +120,7 @@ def _augment(index, ref):
     uid = sha(dumps([u.path, *key, line, position, text, u.context]))[:24]
     row = dict(id=uid, path=u.path, kind=u.kind, name=u.name, line=line,
                key="", original=text, position=position, pos=offset,
-               context=u.context, host=u.host, origin="package_only")
+               context=u.context, host=u.host, body_hash=u.body_hash, origin="package_only")
     u.rows.append(row)
     index.add(row)
 
@@ -182,6 +182,19 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
     links = defaultdict(list)
     candidates = defaultdict(list)
     dirty = set()
+    # A single failing old TypeB substitution can roll back the whole passage.
+    # Block auto-fill of overlapping or malformed old groups before counting reuse.
+    by_group = defaultdict(list)
+    for ref in refs:
+        if ref["format"] == "typeB":
+            by_group[ref["source"], ref["group"], ref["kind"], ref["name"]].append(ref)
+    for (_, _, kind, name), items in by_group.items():
+        end = 0
+        for r in sorted(items, key=lambda x:x["pos"]):
+            if r["pos"] < end or not r["original"]:
+                dirty.add((kind, name))
+                r["overlap"] = True
+            end = max(end, r["pos"]+utf16(r["original"]))
     for ref in refs:
         if (not ref["translation"].strip() or ref["translation"].strip() == ref["original"].strip()):
             ref["reason"] = "untranslated"
@@ -189,6 +202,8 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
         matches, reason = old.lookup(ref)
         if ref["source"] == "mod" and not trusted_version:
             reason = "mod_version_unverified"
+        if ref.get("overlap"):
+            reason = "old_overlap"
         if len(matches) != 1:
             reason = reason or "ambiguous_reference"
         if ref["format"] == "typeB" and reason:
@@ -203,6 +218,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
             for candidate in new.lookup(ref)[0]:
                 candidates[candidate["id"]].append(ref)
         ref["reason"] = reason or ""
+    nontext = {(a["path"], a["line"]) for a in after.audit if a["state"] == "possible_nontext"}
     results = []
     for row in new.by_id.values():
         uid = row["id"]
@@ -217,13 +233,17 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
             issues.append("old_target_mismatch")
         if row["origin"] == "audit":
             issues.append("audit_only")
-        if not eligible_text(row["original"]):
-            issues.append("nontext")
+        if (row["path"], row["line"]) in nontext or not eligible_text(row["original"]):
+            issues.append("possible_nontext")
+        if row["kind"] not in ("passage","js"):
+            issues.append("unsupported_target")
         available = list(candidates[uid])
         if prior:
             if len(before.targets[(prior["kind"], prior["name"])]) != 1:
                 issues.append("old_target_collision")
-            if prior["context"] != row["context"]:
+            if prior["pos"] < 0:
+                issues.append("old_host_mismatch")
+            if prior["context"] != row["context"] or prior["body_hash"] != row["body_hash"]:
                 issues.append("context_changed")
             available.extend(links[prior["id"]])
         elif state == "ambiguous":
@@ -250,6 +270,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
         result = dict(row, state=state, issues=sorted(set(issues)),
                       refs=[v["id"] for v in available], candidates=variants,
                       previous=prior["original"] if prior and state == "edited" else "",
+                      old_id=prior["id"] if prior else "",
                       translation=variants[0] if variants and not issues else "",
                       decision="review" if issues else "auto")
         results.append(result)
@@ -265,7 +286,7 @@ def account(refs, rows, retired=()):
         dest = by_id.get(r.get("new_id"))
         if r.get("reason") == "untranslated":
             status = "untranslated"
-        elif r["id"] in retired:
+        elif r["id"] in retired or (dest and dest["decision"] == "skipped"):
             status = "retired"
         elif dest and dest["translation"]:
             status = "retained" if dest["translation"] == r["translation"] else "replaced"

@@ -5,7 +5,7 @@ import re
 from collections import Counter
 from html.parser import HTMLParser
 
-from .audit import MACRO, STRING, VISIBLE
+from .audit import MACRO, STRING, VISIBLE, JS_PART
 
 VARIABLE = re.compile(r"(?<![A-Za-z0-9])(?:[$_][a-zA-Z_]\w*(?:\.\w+|\[[^\]\n]*\])*)", re.ASCII)
 FORMAT = re.compile(r"\$\{[^{}]+\}|\{\{[^{}]+\}\}|\{(?:[0-9]+|[a-zA-Z_]\w*)(?::[^{}]+)?\}|"
@@ -48,14 +48,18 @@ def _macro(s):
     head = s.split(maxsplit=1)[0] if s.strip() else ""
     if head.lower() in ("link", "button", "linkreplace", "linkappend", "linkprepend",
                         "option", "note", "dialog", "tooltip", "print", "=", "-"):
-        s = STRING.sub(lambda m: m[1] + m[1], s, count=1)
+        # Preserve program expressions and link destinations. A variable as first
+        # argument must not cause the next quoted (destination) string to be masked.
+        arg = s.lstrip()[len(head):].lstrip()
+        if STRING.match(arg):
+            s = STRING.sub(lambda m: m[1] + m[1], s, count=1)
         s = LINK.sub("[[...]]", s)
     return s
 
 
 def _script(s):
     # Quoted display strings may change. Outside them the program must be identical.
-    return STRING.sub(lambda m: m[1] + m[1], s)
+    return JS_PART.sub(lambda m: m["quote"]*2 if m["quote"] else m.group(), s)
 
 
 def check(original, translation, kind="passage"):
