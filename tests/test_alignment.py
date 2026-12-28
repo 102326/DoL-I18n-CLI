@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from collections import Counter
+from html import escape
 from pathlib import Path
 
 from dol_i18n.common import (STORY, OUTPUT, Problem, members, parse, utf16,
@@ -99,6 +100,136 @@ class Alignment(unittest.TestCase):
         refs=references([dict(f="Open",t=t,pN="Desk",pos=p) for t,p in [("打开",0),("营业中",5)]])
         rows,_=compare(self.corpus(self.old),self.corpus(self.new),refs)
         self.assertTrue(all(r["state"]=="ambiguous" and not r["translation"] for r in rows))
+
+    def _desk_host(self, body, file="desk.html"):
+        path = self.root/file
+        path.write_bytes(('<tw-passagedata name="Desk">'+escape(body)+'</tw-passagedata>').encode())
+        return path
+
+    def test_exact_repeat_joins_records_by_utf16_and_round_trips(self):
+        from dol_i18n.review import template
+        text = "Open\n📚\nOpen\nOpen"
+        source = ":: Desk\n\n"+text+"\n"
+        self.source(source, ":: Other\nDifferent\n"+source)
+        host = self._desk_host(text)
+        # Each record has different metadata. A successful import must preserve
+        # the original associations even when the list and line numbers move.
+        items = [dict(pN="Desk", f="Open", t="打开", pos=n+1, hint=str(n))
+                 for n in (13, 0, 8)]
+        mod = self.root/"old.zip"
+        boot = dict(name="ModI18N", version="demo", additionFile=["i18n.json"],
+                    styleFileList=[], scriptFileList=[], tweeFileList=[], imgFileList=[],
+                    dependenceInfo=[dict(modName="GameVersion", version="=0.1.0")])
+        with zipfile.ZipFile(mod, "w") as z:
+            z.writestr("boot.json", json.dumps(boot))
+            z.writestr("i18n.json", json.dumps({"typeB": {STORY:items, OUTPUT:[]}}))
+        data, stats = self.project(old_host=host, new_host=host, mod=mod)
+        group = [r for r in data["rows"] if r["name"]=="Desk" and r["original"]=="Open"]
+        self.assertEqual([r["translation"] for r in group], ["打开"]*3)
+        self.assertEqual(stats["exact_repeats"], {"groups":1, "entries":3})
+        self.assertEqual(stats["typeb_projected"], {"retained":3})
+        self.assertEqual(stats["history"], {"retained":3})
+        self.assertFalse([r for r in data["retired"] if r["original"]=="Open"])
+        self.assertFalse([r for r in template("test", data["rows"], data["refs"], data["ledger"])
+                          if r["id"].startswith("ref-") or r["original"]=="Open"])
+        for row in group:
+            ref, = [r for r in data["refs"] if r["new_id"]==row["id"]]
+            self.assertEqual((ref["old_id"], ref["old_host_pos"], ref["raw"]["pos"]),
+                             (row["old_id"], row["pos"], row["pos"]+1))
+            self.assertEqual((row["repeat_count"], row["refs"], row["issues"]), (3, [ref["id"]], []))
+        output = compile_payload({"typeB":{}}, data["rows"], data["refs"])
+        self.assertEqual([(e["pos"], e["hint"]) for e in output["typeB"][STORY]],
+                         [(0,"0"), (8,"8"), (13,"13")])
+        self.assertEqual(next(iter(replay(output, data["units"]).values()))["count"], 3)
+
+    def test_exact_repeat_fails_as_a_group(self):
+        text = "Open\nOpen"
+        host = self._desk_host(text)
+        a = dict(pN="Desk", pos=0, f="Open", t="打开")
+        b = dict(a, pos=5)
+        self.source(":: Desk\n"+text)
+        for kind, items in [
+            ("missing", [a]), ("different meaning", [a, dict(b,t="营业中")]),
+            ("blank", [a, dict(b,t="")]), ("duplicate", [a,a,b]),
+            ("drift", [a,dict(b,pos=4)]), ("wrong file", [a,dict(b,fileName="other.twee")]),
+            ("bad tag", [a,dict(b,js=True)]), ("target conflict", [a,b,dict(a,f="pen",pos=1)]),
+        ]:
+            with self.subTest(kind=kind):
+                refs = references(items)
+                rows, _ = compare(self.corpus(self.old,host),self.corpus(self.new,host),refs)
+                self.assertTrue(all(r["decision"]=="review" for r in rows if r["original"]=="Open"))
+                self.assertFalse(any(r.get("new_id") for r in refs if r["original"]=="Open"))
+        for left, right, trusted, src in [(None,host,True,"mod"), (host,None,True,"mod"),
+                                          (host,host,False,"mod"), (host,host,True,"dictionary")]:
+            with self.subTest(left=left,right=right,trusted=trusted,source=src):
+                refs = references([a,b])
+                for item in refs:
+                    item["source"] = src
+                rows, _ = compare(self.corpus(self.old,left), self.corpus(self.new,right), refs,
+                                  trusted_version=trusted)
+                self.assertTrue(all("ambiguous" in r["issues"] for r in rows))
+        for suffix, label in [("\nOpen","count"), ("\nNew","context"), ("","header")]:
+            with self.subTest(change=label):
+                second = (":: Desk [changed]\n" if label=="header" else ":: Desk\n")+text+suffix
+                self.source(":: Desk\n"+text,second)
+                other = self._desk_host(text+suffix, "next.html")
+                rows, _ = compare(self.corpus(self.old,host), self.corpus(self.new,other), references([a,b]))
+                self.assertTrue(all("ambiguous" in r["issues"] for r in rows if r["original"]=="Open"))
+
+    def test_exact_repeat_is_scoped_and_rejects_an_adjacent_hit(self):
+        self.source(":: Desk\nOpen\nOpen\n:: Shop\nOpen\nOpen\n:: Tiny\nA\nA")
+        host = self.root/"compiled.html"
+        host.write_bytes(b'<tw-passagedata name="Desk">Open\nOpen</tw-passagedata>'
+                         b'<tw-passagedata name="Shop">Open\nOpen</tw-passagedata>'
+                         b'<tw-passagedata name="Tiny">A\nA</tw-passagedata>')
+        refs = references([dict(pN=name, f=text, t=translation, pos=pos)
+                           for name, text, translation in (("Desk","Open","打开"), ("Shop","Open","营业中"),
+                                                           ("Tiny","A","甲"))
+                           for pos in (0,len(text)+1)])
+        rows, _ = compare(self.corpus(self.old,host), self.corpus(self.new,host), refs)
+        self.assertEqual(Counter((r["name"],r["decision"],r["translation"]) for r in rows),
+                         {("Desk","auto","打开"):2, ("Shop","auto","营业中"):2, ("Tiny","review",""):2})
+        self.assertTrue(all(r["issues"]==["ambiguous"] for r in rows if r["name"]=="Tiny"))
+
+    def test_exact_repeat_checks_each_consumer_before_committing(self):
+        # One identical physical line is a display value, the other is a program key.
+        text = '<<print either(\n"Open",\n"Close")>>\n<<run select(\n"Open",\n"Close")>>'
+        self.source(":: Desk\n"+text)
+        host = self._desk_host(text)
+        refs = references([dict(pN="Desk", f='"Open",', t='"打开",', pos=n)
+                           for n in (text.index('"Open"'),text.rindex('"Open"'))])
+        rows, _ = compare(self.corpus(self.old,host),self.corpus(self.new,host), refs)
+        choices = [r for r in rows if r["original"]=='"Open",']
+        self.assertEqual([r["origin"] for r in choices], ["primary","primary"])
+        self.assertEqual(["macro" in r["issues"] for r in choices], [False,True])
+        self.assertTrue(all(r["decision"]=="review" for r in choices))
+        self.assertFalse(any(r.get("new_id") for r in refs))
+
+    def test_exact_repeat_blocks_overlapping_independent_spans(self):
+        self.source(":: Desk\nOpen\nOpen")
+        host = self._desk_host("Open\nOpen")
+        refs = references([dict(pN="Desk", f="Open", t="打开", pos=n) for n in (0,5)] +
+                          [dict(pN="Desk", f="pen", t="笔", pos=6)])
+        refs[-1]["source"] = "dictionary"
+        rows, _ = compare(self.corpus(self.old,host), self.corpus(self.new,host), refs)
+        self.assertEqual([r["original"] for r in rows if r["decision"]=="auto"], ["pen"])
+        self.assertFalse(any(r.get("new_id") for r in refs[:2]))
+
+    def test_exact_repeat_js_requires_unique_compiled_target(self):
+        statement = 'node.textContent = "Save";'
+        script = statement+"\n"+statement
+        self.source(script, name="a/panel.js")
+        host = self.root/"js.html"
+        block = '/* twine-user-script #1: "a/panel.js" */'+script
+        for collision in (False, True):
+            with self.subTest(collision=collision):
+                content = block + (block.replace("a/panel", "b/panel") if collision else "")
+                host.write_bytes(('<tw-storydata><script>'+content+'</script>'
+                                  '<tw-passagedata name="P">Test</tw-passagedata></tw-storydata>').encode())
+                refs = references([], [dict(js=True,fileName="panel.js",pos=n,f=statement,
+                                             t='node.textContent = "保存";') for n in (len(statement)+1,0)])
+                rows, _ = compare(self.corpus(self.old,host),self.corpus(self.new,host),refs)
+                self.assertEqual([r["decision"] for r in rows], ["review" if collision else "auto"]*2)
 
     def test_host_and_position(self):
         self.source("\ufeff:: Desk [widget] {\"position\":\"1,2\"}\r\n  📦📦📦📦📦\r\nOpen\r\n")

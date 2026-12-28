@@ -96,6 +96,16 @@ class Index:
         return legacy or values, "offset_mismatch"
 
 
+def _other_hit(unit, text, declared, expected):
+    """Exclude a second match in the legacy lookup window. Never choose a nearby hit."""
+    for delta in (0, -1, -2, 1, 2):
+        if declared + delta != expected:
+            other = codepoint(unit.extra, declared + delta)
+            if other >= 0 and unit.body.startswith(text, other):
+                return True
+    return False
+
+
 def _project_group(units, items):
     """Prove one source-to-host whitespace shift for the whole old ModI18N group."""
     if len(units) != 1:
@@ -114,13 +124,8 @@ def _project_group(units, items):
         if (start < 0 or start < unit.shift or not unit.body.startswith(text, start)
                 or not unit.source.startswith(text, start - unit.shift)):
             return
-        # The original matcher also checks adjacent positions. Reject a second
-        # possible match (including at the declared position), never search to fit.
-        for delta in (0, -1, -2, 1, 2):
-            if delta != unit.shift:
-                other = codepoint(unit.extra, pos + delta)
-                if other >= 0 and unit.body.startswith(text, other):
-                    return
+        if _other_hit(unit, text, pos, pos + unit.shift):
+            return
     # One constant shift preserves the checked order and non-overlap. Keep
     # both ref.pos and raw.pos untouched. Output always uses the new row's pos.
     for ref in items:
@@ -201,6 +206,71 @@ def pair_rows(old, new):
                 matches[after["id"]] = ("edited", before)
                 used.add(before["id"])
     return matches, used
+
+
+def _repeat_matches(previous, group, links, used, unit, occupied):
+    """Prove a bijection by compiled position before assigning any of the records."""
+    if len(previous) != len(group) or len(group) < 2:
+        return []
+    by_pos = {r["pos"]: r for r in previous}
+    if len(by_pos) != len(group):
+        return []
+    matches = []
+    width = utf16(group[0]["original"])
+    fields = ("path", "origin", "position", "host", "context", "body_hash")
+    for row in group:
+        # Every occurrence passed its own macro checks. Only multiplicity may
+        # remain unresolved, with one common translation and no extra sources.
+        if (row["issues"] != ["ambiguous"] or row["origin"] != "primary"
+                or row["host"] not in ("exact", "trimmed") or len(row["refs"]) != len(group)):
+            return []
+        pos = row["pos"]
+        prior = by_pos.pop(pos, None)
+        if not prior or prior["id"] in used or any(prior[k] != row[k] for k in fields):
+            return []
+        sources = links.get(prior["id"], ())
+        if len(sources) != 1:
+            return []
+        ref = sources[0]
+        if (ref["source"] != "mod" or ref["format"] != "typeB" or ref["reason"]
+                or ref.get("old_id") != prior["id"] or ref.get("new_id")
+                or ref.get("old_host_pos", ref["pos"]) != pos
+                or row["candidates"] != [ref["translation"]]):
+            return []
+        if row["kind"] == "passage" and (ref["raw"].get("js") or ref["raw"].get("css")):
+            return []
+        if (_other_hit(unit, row["original"], ref["pos"], pos)
+                or any(start < pos + width and end > pos for start, end in occupied)):
+            return []
+        matches.append((row, prior, ref))
+    return matches
+
+
+def _resolve_repeats(old, new, results, links, used):
+    repeats = defaultdict(list)
+    occupied = defaultdict(list)
+    for row in results:
+        if row["state"] == "ambiguous":
+            repeats[identity(row)].append(row)
+        elif row["decision"] == "auto" and row["origin"] != "primary":
+            # Primary lines are disjoint. Independently supplied spans may
+            # overlap them even if the old Mod's own entries never overlap.
+            span = row["pos"], row["pos"] + utf16(row["original"])
+            occupied[row["kind"], row["name"]].append(span)
+    unverified = {w["name"] for corpus in (old.corpus, new.corpus) for w in corpus.warnings
+                  if w["code"] == "HOST_SCRIPT_BASENAME"}
+    for (_, kind, name, text), group in repeats.items():
+        target = kind, name
+        units = old.corpus.targets.get(target, ())
+        if len(units) != 1 or (kind == "js" and name in unverified):
+            continue
+        previous = old.by_target.get((kind, name, text), ())
+        matches = _repeat_matches(previous, group, links, used, units[0], occupied.get(target, ()))
+        for row, prior, ref in matches:
+            row.update(state="same", issues=[], decision="auto", translation=ref["translation"],
+                       refs=[ref["id"]], old_id=prior["id"], repeat_count=len(group))
+            ref["new_id"] = row["id"]
+            used.add(prior["id"])
 
 
 def compare(before, after, refs, trusted_version=True, has_old=True):
@@ -310,6 +380,8 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                       translation=variants[0] if variants and not issues else "",
                       decision="review" if issues else "auto")
         results.append(result)
+    if trusted_version and has_old:
+        _resolve_repeats(old, new, results, links, used)
     require(len(results) == len(new.by_id), "ROW_LOST", "目标行对账失败", 3)
     return results, [r for r in old.by_id.values() if r["id"] not in used]
 

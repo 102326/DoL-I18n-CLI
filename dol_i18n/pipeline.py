@@ -12,7 +12,7 @@ from .common import (SCHEMA, RULES, atomic, dumps, hashfile, sha, read_json, rea
                      require, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, read_references
 from .diffs import groups, report
-from .matching import compare, account
+from .matching import compare, account, identity
 from .review import template, export
 from .sampling import dictionary_snapshot, limit_inheritance, relevant, source_snapshot
 from .sources import Corpus, detect_version, extract, inventory
@@ -167,7 +167,9 @@ def analyze(cfg, state, event):
                 retired=[] if cfg.sample else retired, unpaired=retired if cfg.sample else [],
                 ledger=ledger, audit=audit, warnings=warnings,
                 units=[_unit_row(u) for u in new.units])
+    repeats = [r for r in rows if r.get("repeat_count") and r["decision"] == "auto"]
     summary = dict(primary=count, targets=len(rows), unmatched_old=len(retired), review_groups=len(grouped),
+                   exact_repeats=dict(groups=len({identity(r) for r in repeats}), entries=len(repeats)),
                    changes=dict(Counter(r["state"] for r in rows)),
                    origins=dict(Counter(r["origin"] for r in rows)),
                    decisions=dict(Counter(r["decision"] for r in rows)),

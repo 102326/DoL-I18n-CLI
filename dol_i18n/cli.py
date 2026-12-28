@@ -232,6 +232,9 @@ def human(name, result):
           f"未解释旧记录 {summary['history'].get('unresolved',0)}")
     if summary.get("typeb_projected"):
         print("旧包坐标校正（已计入旧记录统计）", dumps(summary["typeb_projected"]))
+    repeats = summary.get("exact_repeats")
+    if repeats and repeats["entries"]:
+        print(f"重复原文逐处核实  {repeats['groups']} 组  {repeats['entries']} 条（已计入自动继承）")
     for label, key in [("变更","changes"),("审计","audit"),("提示","warnings")]:
         if summary[key]:
             print(label, dumps(summary[key]))
