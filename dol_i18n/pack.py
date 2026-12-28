@@ -8,13 +8,14 @@ from pkgutil import get_data
 import re
 import zipfile
 
+from . import pronouns
 from .common import (OUTPUT, STORY, atomic, dumps, hashfile, members, read_json,
                      require, sha, utf16, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, typeb
 from .macros import Frame, MacroContext
 from .review import finalize
 from .sources import astrals, codepoint
-from .validation import check
+from .validation import check, check_span
 
 PROBE = "dol-i18n-p0-probe.js"
 
@@ -66,6 +67,7 @@ def replay(payload, units=None):
     if units is not None:
         for unit in units:
             lookup[unit["kind"], unit["name"]].append(unit)
+    reviewed = pronouns.reviewed_units(u for group in lookup.values() for u in group)
     targets = {}
     for key, entries in addresses.items():
         entries.sort(key=lambda x: x["pos"])
@@ -88,21 +90,26 @@ def replay(payload, units=None):
             require(pos >= end, "OVERLAP", f"同目标条目重叠: {key}", 4)
             end = pos + utf16(original)
             signature.append([pos, original, item["t"]])
-            frame = Frame()
             if body is not None:
                 start = codepoint(extra, pos)
                 require(start >= cursor and body.startswith(original, start),
                         "OFFSET_MISMATCH", f"{key} 的 UTF-16 位置 {pos} 未命中", 4)
                 fragments.extend((body[cursor:start], item["t"]))
                 cursor = start + len(original)
-                if macros:
-                    frame = macros.around(start, cursor)
-            errors = check(original, item["t"], key[0], frame=frame)
-            if body is None and key[0] == "passage" and errors == ["macro"]:
+            if macros:
+                errors, _ = check_span(macros, start, original, item["t"],
+                                       reviewed=reviewed and u["host"] in pronouns.COMPILED)
+            else:
+                errors = check(original, item["t"], key[0])
+            if body is None and key[0] == "passage" and errors:
                 # A detached ZIP can prove literal structure only. Never use
                 # this branch to approve a translation or verify a project.
-                errors = check(original, item["t"], frame=Frame(passage=key[1], standalone=True))
-                deferred += 1
+                if pronouns.change(key[1], original, item["t"], errors):
+                    errors = []
+                    deferred += 1
+                elif errors == ["macro"]:
+                    errors = check(original, item["t"], frame=Frame(passage=key[1], standalone=True))
+                    deferred += 1
             require(original and not errors, "UNSAFE_TEXT",
                     f"{key} 出现非法译文或空原文", 3, issues=errors)
         token = sha(dumps(key))

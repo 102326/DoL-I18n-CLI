@@ -5,6 +5,7 @@ from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 
+from . import pronouns
 from .common import dumps, sha, require, utf16
 from .sources import codepoint
 from .validation import PassageChecks
@@ -324,7 +325,12 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                 candidates[candidate["id"]].append(ref)
         ref["reason"] = reason or ""
     nontext = {(a["path"], a["line"]) for a in after.audit if a["state"] == "possible_nontext"}
-    checks = PassageChecks((u.name, u.body) for u in after.units if u.kind == "passage")
+    reviewed = trusted_version and has_old and all(
+        pronouns.reviewed((u.name, u.body, u.host) for u in corpus.units if u.kind == "passage")
+        for corpus in (before, after))
+    checks = PassageChecks(((u.name, u.body) for u in after.units if u.kind == "passage"),
+                           reviewed=(u.name for u in after.units if reviewed and u.kind == "passage"
+                                     and u.host in pronouns.COMPILED))
     results = []
     for row in new.by_id.values():
         uid = row["id"]
@@ -369,8 +375,16 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                 issues.append(ref["reason"])
             if prior and ref.get("old_id") == prior["id"]:
                 ref["new_id"] = uid
+        proof = None
         if len(variants) == 1:
-            issues.extend(checks.check(row, variants[0]))
+            # Repeated candidates still have to prove the full position bijection below.
+            eligible = (reviewed and row["kind"] == "passage" and row["origin"] == "primary"
+                        and (state == "ambiguous" or (state == "same" and prior["origin"] == "primary"
+                                                      and prior["host"] in pronouns.COMPILED))
+                        and all(v["source"] == "mod" and v["format"] == "typeB" and not v["reason"]
+                                and not (v["raw"].get("js") or v["raw"].get("css")) for v in available))
+            errors, proof = checks.inspect(row, variants[0], allow_pronouns=eligible)
+            issues.extend(errors)
         if state == "same" and "context_changed" in issues:
             state = "context_changed"
         result = dict(row, state=state, issues=sorted(set(issues)),
@@ -379,6 +393,8 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                       old_id=prior["id"] if prior else "",
                       translation=variants[0] if variants and not issues else "",
                       decision="review" if issues else "auto")
+        if proof:
+            result["pronouns"] = proof
         results.append(result)
     if trusted_version and has_old:
         _resolve_repeats(old, new, results, links, used)

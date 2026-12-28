@@ -48,7 +48,7 @@ def suggest(cfg, result, current, path, workspace, dry_run, *, units):
         workspace = path.parent.parent if path.parent.name == "review" else cfg.output
     run, version, prior, digest = _previous(path, Path(workspace), result["run"])
     counts = Counter(identity(r) for r in prior)
-    checks = PassageChecks((u["name"], u["body"]) for u in units if u["kind"] == "passage")
+    checks = PassageChecks.from_units(units)
     targets = defaultdict(list)
     for row in current:
         targets[identity(row)].append(row)

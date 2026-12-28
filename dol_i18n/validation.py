@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from html.parser import HTMLParser
 
+from . import pronouns
 from .audit import VISIBLE, JS_PART
 from .macros import Frame, LINK, MACRO, MacroContext, display_spans, link_label, literal_at
 from .sources import astrals, codepoint
@@ -99,15 +100,38 @@ def _script(s):
     return JS_PART.sub(lambda m: m["quote"]*2 if m["quote"] else m.group(), s)
 
 
+def check_span(macros, start, original, value, *, reviewed=False):
+    """The same occurrence proof is required during analysis, review and replay."""
+    end = start + len(original)
+    frame = macros.around(start, end)
+    errors = check(original, value, frame=frame)
+    if reviewed and errors:
+        proof = pronouns.change(macros.passage, original, value, errors)
+        if proof and pronouns.direct_line(macros, start, end, frame):
+            return [], proof
+    return errors, None
+
+
 class PassageChecks:
     """One index per passage. Never trust a CSV or package to declare its own context."""
 
-    def __init__(self, bodies):
+    def __init__(self, bodies, *, reviewed=()):
         self.bodies = dict(bodies)
         self.indices = {}
+        self.reviewed = frozenset(reviewed)
+
+    @classmethod
+    def from_units(cls, units):
+        passages = [u for u in units if u["kind"] == "passage"]
+        eligible = pronouns.reviewed_units(passages)
+        return cls(((u["name"], u["body"]) for u in passages),
+                   reviewed=(u["name"] for u in passages
+                             if eligible and u.get("host") in pronouns.COMPILED))
 
     def check(self, row, value):
-        frame = Frame()
+        return self.inspect(row, value)[0]
+
+    def inspect(self, row, value, *, allow_pronouns=True):
         name = row["name"]
         if row["kind"] == "passage" and row["pos"] >= 0 and name in self.bodies:
             if name not in self.indices:
@@ -116,8 +140,9 @@ class PassageChecks:
             macros, extra = self.indices[name]
             start = codepoint(extra, row["pos"])
             if start >= 0 and macros.body.startswith(row["original"], start):
-                frame = macros.around(start, start + len(row["original"]))
-        return check(row["original"], value, row["kind"], frame=frame)
+                return check_span(macros, start, row["original"], value,
+                                  reviewed=allow_pronouns and name in self.reviewed)
+        return check(row["original"], value, row["kind"]), None
 
 
 def check(original, translation, kind="passage", *, frame=Frame()):

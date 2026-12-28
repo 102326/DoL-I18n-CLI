@@ -235,6 +235,10 @@ def human(name, result):
     repeats = summary.get("exact_repeats")
     if repeats and repeats["entries"]:
         print(f"重复原文逐处核实  {repeats['groups']} 组  {repeats['entries']} 条（已计入自动继承）")
+    pronouns = summary.get("pronouns")
+    if pronouns and (pronouns["omission_rows"] or pronouns["output_rows"]):
+        print(f"人物指代  正文省略 {pronouns['omission_rows']} 条  输出文案 {pronouns['output_rows']} 条"
+              "（已计入自动继承）")
     for label, key in [("变更","changes"),("审计","audit"),("提示","warnings")]:
         if summary[key]:
             print(label, dumps(summary[key]))

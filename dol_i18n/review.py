@@ -157,7 +157,7 @@ def apply(run, rows, refs, path, checks):
 
 
 def finalize(run, rows, refs, path=None, *, units, history=False):
-    checks = PassageChecks((u["name"], u["body"]) for u in units if u["kind"] == "passage")
+    checks = PassageChecks.from_units(units)
     retired = apply(run, rows, refs, path, checks)
     selected = defaultdict(list)
     for r in rows:

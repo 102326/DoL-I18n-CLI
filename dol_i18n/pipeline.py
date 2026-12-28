@@ -47,7 +47,7 @@ def snapshot(cfg):
     # Names matter for a single-file dictionary or source, not just bytes.
     names = {k: getattr(cfg, k).name for k in files if getattr(cfg, k).is_file()}
     rule_files = ("extractors/base", "extractors/javascript", "extractors/twee",
-                  "extractors/rules", "extractors/__init__", "audit", "macros", "sources",
+                  "extractors/rules", "extractors/__init__", "audit", "macros", "pronouns", "sources",
                   "matching", "dictionary", "validation", "review", "sampling", "diffs", "pipeline", "common")
     rule_hash = sha("".join(sha(get_data("dol_i18n", name+".py")) for name in rule_files))
     state = dict(schema=SCHEMA, version=__version__, rules=RULES, rule_sha256=rule_hash, inputs=files,
@@ -168,8 +168,12 @@ def analyze(cfg, state, event):
                 ledger=ledger, audit=audit, warnings=warnings,
                 units=[_unit_row(u) for u in new.units])
     repeats = [r for r in rows if r.get("repeat_count") and r["decision"] == "auto"]
+    recognized = [r["pronouns"] for r in rows if r.get("pronouns") and r["decision"] == "auto"]
     summary = dict(primary=count, targets=len(rows), unmatched_old=len(retired), review_groups=len(grouped),
                    exact_repeats=dict(groups=len({identity(r) for r in repeats}), entries=len(repeats)),
+                   pronouns=dict(omission_rows=sum("omitted" in p for p in recognized),
+                                 output_rows=sum("output" in p for p in recognized),
+                                 omitted=dict(Counter(k for p in recognized for k in p.get("omitted", ())))),
                    changes=dict(Counter(r["state"] for r in rows)),
                    origins=dict(Counter(r["origin"] for r in rows)),
                    decisions=dict(Counter(r["decision"] for r in rows)),
