@@ -48,7 +48,7 @@ def snapshot(cfg):
     names = {k: getattr(cfg, k).name for k in files if getattr(cfg, k).is_file()}
     rule_files = ("extractors/base", "extractors/javascript", "extractors/twee",
                   "extractors/rules", "extractors/__init__", "audit", "branches", "macros", "pronouns", "sources",
-                  "matching", "dictionary", "validation", "review", "sampling", "diffs", "pipeline", "common")
+                  "lower_names", "matching", "dictionary", "validation", "review", "sampling", "diffs", "pipeline", "common")
     rule_hash = sha("".join(sha(get_data("dol_i18n", name+".py")) for name in rule_files))
     state = dict(schema=SCHEMA, version=__version__, rules=RULES, rule_sha256=rule_hash, inputs=files,
                  sources=versions, names=names)
@@ -107,8 +107,13 @@ def doctor(cfg):
 
 
 def _unit_row(unit):
-    return dict(path=unit.path, kind=unit.kind, name=unit.name, body=unit.body,
-                host=unit.host, sha256=unit.body_hash)
+    result = dict(path=unit.path, kind=unit.kind, name=unit.name, body=unit.body,
+                  host=unit.host, sha256=unit.body_hash)
+    if unit.script_path:
+        result["script_path"] = unit.script_path
+    if unit.untagged and unit.header == ":: "+unit.name:
+        result["untagged"] = True
+    return result
 
 
 def analyze(cfg, state, event):
@@ -171,6 +176,8 @@ def analyze(cfg, state, event):
     recognized = [r["pronouns"] for r in rows if r.get("pronouns") and r["decision"] == "auto"]
     summary = dict(primary=count, targets=len(rows), unmatched_old=len(retired), review_groups=len(grouped),
                    exact_repeats=dict(groups=len({identity(r) for r in repeats}), entries=len(repeats)),
+                   lower_names=dict(Counter(r["lower_name"] for r in rows
+                                            if r.get("lower_name") and r["decision"] == "auto")),
                    pronouns=dict(omission_rows=sum("omitted" in p for p in recognized),
                                  output_rows=sum("output" in p for p in recognized),
                                  omitted=dict(Counter(k for p in recognized for k in p.get("omitted", ())))),

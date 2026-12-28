@@ -103,13 +103,24 @@
 
 `summary.pronouns` 的 `omission_rows`、`output_rows` 是已自动继承的条数。`omitted` 按省略的调用次数分项，一行可以有多次。与重复原文统计有交集，不能相加计算总数。审核和项目回放还会核对目标正文和定义。独立 ZIP 只能把可能成立的改动列入 `context_deferred`。
 
+### 下装中文名和显示回退
+
+旧汉化包会在下装数据里追加 `cn_name_cap`，部分正文再从当前穿着的下装读取它。若只替换正文，旧物品可能没有该字段。若直接替换英文名，原有比较或查找可能受影响。当前仅核对了 0.5.12.11 和 0.5.12.13 的这条路径。
+
+- 两侧都要提供源码和编译 HTML。须能按路径唯一核对 `base-clothing/clothing-lower.js`、同目录的 `ClothesItem.js`、`init.js` 及 `03-JavaScript/ingame.js` 的编译正文摘要，见 [lower_names.py](../dol_i18n/lower_names.py)。仅选样时也要同时选这四个脚本及需要检查的正文。缺证据沿用常规校验。
+- 字段来自版本已核实的旧 Mod TypeB 条目。整行 `name_cap` 属性须原样保留，只允许追加一个双引号包围的 `cn_name_cap` 字符串，限汉字、英文字母和数字，包含汉字，最多 64 个字符。仅这种位置可以解除单词被标为 `possible_nontext` 的提示。重名仍要逐处证明对应关系，改英文值、拼接表达式或追加其他属性均待审。
+- 读点限未变化、无标签的 Passage 中唯一的整行普通叙述。原文只读一次 `$worn.lower.name`，旧译对应一次 `$worn.lower.cn_name_cap`。CLI 用固定的 SugarCube 转义输出 `<<- …>>` 读取非空中文字符串。字段不存在、为空串或类型不符时显示原有 `name`。物品裁剪会删除 `name_cap`，不能依赖它回退。保留控制流和原数据，不补写穿着对象。物品本身及 `name` 必须存在。
+- 至少一条对应的字段追加通过后才启用读点。构建和项目回放复核字段、位置、上下文及固定表达式。移除全部提供项却保留读点会报 `LOWER_PROVIDER`。独立 ZIP 的 `structure_only` 将这些记录计入 `context_deferred`。其他装备栏、条件判断、宏参数、延迟事件以及普通审核输入均没有获得通用变量或脚本豁免。
+
+`summary.lower_names.field` 计入 `history.retained`，`summary.lower_names.fallback` 计入 `history.replaced`。无命中时相应键可缺省。前者原样继承，后者保留旧译候选并改写显示表达式。两者都计入 `decisions.auto`。`rows.jsonl` 的 `lower_name` 标示具体路径。审核后请以构建的对账结果为准。
+
 ### 部分旧包的位置含源码首部空白
 
 旧包里的位置有时从源码起点计算，而编译后的 Passage 去掉了开头的换行，或脚本前面多了一个换行。CLI 先从旧源码与旧 HTML 的差异算出偏移，再验证原文。只有显式提供的 ModI18N 旧包精确依赖旧游戏版本、目标唯一、正文去掉首尾空白后完全相同、首部差值为 1 或 2 个 UTF-16 单位时才尝试。单独导入的词典不推断这种偏移。
 
 同一目标的所有记录必须能按同一偏移投到旧宿主，和各自的源码位置相符，且没有重叠。旧匹配器会尝试原位及前后各两位，CLI 用这些位置排除第二个可能命中，不用邻近文本猜位置。无法证明整组时仍走原有精确校验。核实坐标后仍需检查重复原文、上下文和结构。
 
-`refs.jsonl` 的 `pos` 和 `raw.pos` 保留原包数值。校正过的记录另有 `old_host_pos`。`summary.typeb_projected` 按初次对账去向统计这些旧记录，已包含在 `history` 中。其中 `retained` 表示继承，`unresolved` 仅表示坐标已核实而译文仍待审。输出包始终写入新版目标自己的 `pos`，回放仍要求精确命中。
+`refs.jsonl` 的 `pos` 和 `raw.pos` 保留原包数值。校正过的记录另有 `old_host_pos`。`summary.typeb_projected` 按初次对账去向统计这些旧记录，已包含在 `history` 中。其中 `retained` 表示原样继承，`replaced` 表示改写，`unresolved` 仅表示坐标已核实而译文仍待审。输出包始终写入新版目标自己的 `pos`，回放仍要求精确命中。
 
 ## 输出及复跑
 

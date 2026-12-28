@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 
 from .common import (Problem, read_lines, require, safe_cell, utf16, write_csv,
                      write_lines)
+from . import lower_names
 from .matching import account
 from .validation import PassageChecks
 
@@ -157,6 +158,10 @@ def apply(run, rows, refs, path, checks):
 
 
 def finalize(run, rows, refs, path=None, *, units, history=False):
+    roles = set()
+    if not history and any(r.get("lower_name") for r in rows):
+        units = list(units)
+        lower = lower_names.Context(units)
     checks = PassageChecks.from_units(units)
     retired = apply(run, rows, refs, path, checks)
     selected = defaultdict(list)
@@ -165,9 +170,17 @@ def finalize(run, rows, refs, path=None, *, units, history=False):
             # Suggestions only use explicit old approvals. An unrelated auto
             # decision from a superseded rule set must not block that import.
             errors = [] if history and r["decision"] == "auto" else checks.check(r, r["translation"])
+            if not history and r.get("lower_name"):
+                role = lower_names.shape(r["kind"], r["name"], r["original"], r["translation"], errors)
+                require(role == r["lower_name"] and r["decision"] == "auto"
+                        and lower.allows(role, r["name"], r["pos"], r["original"]),
+                        "TRANSLATION_INVALID", f"{r['id']} 不符合下装中文名的结构或宿主约束", 3)
+                roles.add(role)
+                errors = []
             require(not errors and r["pos"] >= 0, "TRANSLATION_INVALID",
                     f"{r['id']} 未通过结构或位置校验", 3, issues=errors)
             selected[r["kind"], r["name"]].append(r)
+    lower_names.paired(roles)
     for target, group in selected.items():
         end = 0
         for row in sorted(group, key=lambda r: r["pos"]):

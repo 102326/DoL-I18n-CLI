@@ -8,7 +8,7 @@ from pkgutil import get_data
 import re
 import zipfile
 
-from . import pronouns
+from . import lower_names, pronouns
 from .common import (OUTPUT, STORY, atomic, dumps, hashfile, members, read_json,
                      require, sha, utf16, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, typeb
@@ -68,6 +68,8 @@ def replay(payload, units=None):
         for unit in units:
             lookup[unit["kind"], unit["name"]].append(unit)
     reviewed = pronouns.reviewed_units(u for group in lookup.values() for u in group)
+    lower = lower_names.Context(u for group in lookup.values() for u in group)
+    roles = set()
     targets = {}
     for key, entries in addresses.items():
         entries.sort(key=lambda x: x["pos"])
@@ -101,6 +103,12 @@ def replay(payload, units=None):
                                        reviewed=reviewed and u["host"] in pronouns.COMPILED)
             else:
                 errors = check(original, item["t"], key[0])
+            if errors:
+                role = lower_names.shape(*key, original, item["t"], errors)
+                if role and (body is None or lower.allows(role, key[1], pos, original)):
+                    roles.add(role)
+                    errors = []
+                    deferred += int(body is None)
             if body is None and key[0] == "passage" and errors:
                 # A detached ZIP can prove literal structure only. Never use
                 # this branch to approve a translation or verify a project.
@@ -120,6 +128,7 @@ def replay(payload, units=None):
             fragments.append(body[cursor:])
             item.update(before=sha(body), after=sha("".join(fragments)))
         targets[token] = item
+    lower_names.paired(roles)
     return targets
 
 

@@ -5,7 +5,7 @@ from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 
-from . import branches, pronouns
+from . import branches, lower_names, pronouns
 from .common import dumps, sha, require, utf16
 from .sources import codepoint
 from .validation import PassageChecks
@@ -274,6 +274,63 @@ def _resolve_repeats(old, new, results, links, used):
             used.add(prior["id"])
 
 
+def _lower_candidates(old, new, results, refs):
+    """Stage only the reviewed field and its display reads, independent of extraction order."""
+    if not any(r["name"] == lower_names.TABLE and "cn_name_cap" in r["translation"] for r in refs):
+        return [], []
+    contexts = [lower_names.Context(map(vars, index.corpus.units)) for index in (old, new)]
+    if not all(c.fields for c in contexts):
+        return [], []
+    fields, reads = [], []
+    sources = {r["id"]: r for r in refs}
+    for row in results:
+        if (row["origin"] != "primary" or len(row["candidates"]) != 1
+                or row["state"] not in ("same", "ambiguous")):
+            continue
+        value, = row["candidates"]
+        name, original, pos = row["name"], row["original"], row["pos"]
+        issues = row["issues"]
+        if row["kind"] == "js" and name == lower_names.TABLE:
+            # The label-only nontext heuristic does not apply to a pinned name_cap
+            # property whose entire original value stays in the output.
+            allowed = {"script_structure", "possible_nontext", "ambiguous"}
+            if ("script_structure" not in issues or set(issues)-allowed
+                    or not lower_names.addition(original, value)):
+                continue
+            role = "field"
+        elif row["kind"] == "passage" and issues == ["variable"]:
+            value = lower_names.guarded(original, value)
+            if not value:
+                continue
+            role = "fallback"
+        else:
+            continue
+        links = [sources[i] for i in row["refs"]]
+        if any(r["format"] != "typeB" or r["source"] != "mod" or r["reason"]
+               or r["raw"].get("css") or bool(r["raw"].get("js")) != (role == "field")
+               for r in links):
+            continue
+        if not all(c.allows(role, name, pos, original) for c in contexts):
+            continue
+        if row["state"] == "ambiguous":
+            # Leave the full occurrence/position proof to _resolve_repeats.
+            if role == "field":
+                fields.append((row, issues))
+                row["issues"] = ["ambiguous"]
+            continue
+        prior = old.by_id[row["old_id"]]
+        if (len(links) != 1 or prior["origin"] != "primary" or prior["pos"] != pos
+                or links[0].get("new_id") != row["id"]
+                or links[0].get("old_host_pos", links[0]["pos"]) != pos):
+            continue
+        if role == "field":
+            fields.append((row, issues))
+            row.update(translation=value, decision="auto", issues=[])
+        else:
+            reads.append((row, value))
+    return fields, reads
+
+
 def compare(before, after, refs, trusted_version=True, has_old=True):
     for corpus in (before, after):
         add_audit_rows(corpus)
@@ -414,7 +471,16 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
             result["branch_proof"] = branch
         results.append(result)
     if trusted_version and has_old:
+        fields, reads = _lower_candidates(old, new, results, refs)
         _resolve_repeats(old, new, results, links, used)
+        for row, issues in fields:
+            if row["decision"] == "auto":
+                row["lower_name"] = "field"
+            else:
+                row["issues"] = issues
+        if any(r.get("lower_name") for r, _ in fields):
+            for row, value in reads:
+                row.update(translation=value, decision="auto", issues=[], lower_name="fallback")
     require(len(results) == len(new.by_id), "ROW_LOST", "目标行对账失败", 3)
     return results, [r for r in old.by_id.values() if r["id"] not in used]
 

@@ -228,8 +228,12 @@ def human(name, result):
     print(f"批次 {result['run'][:20]}  {'已复用' if result['cached'] else '新分析'}"
           f"  {summary['host']}")
     print(f"提取 {summary['primary']['old']} → {summary['primary']['new']}  "
-          f"自动继承 {counts.get('auto',0)}  待审 {counts.get('review',0)}  "
+          f"自动处理 {counts.get('auto',0)}  待审 {counts.get('review',0)}  "
           f"未解释旧记录 {summary['history'].get('unresolved',0)}")
+    lower = summary.get("lower_names")
+    if lower:
+        print(f"下装中文名  原样继承字段 {lower.get('field',0)} 条  "
+              f"补充显示回退 {lower.get('fallback',0)} 条（改写单列，不计入原样继承）")
     if summary.get("typeb_projected"):
         print("旧包坐标校正（已计入旧记录统计）", dumps(summary["typeb_projected"]))
     repeats = summary.get("exact_repeats")

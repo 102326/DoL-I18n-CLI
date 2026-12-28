@@ -213,6 +213,7 @@ class Unit:
     host: str
     rows: list = field(default_factory=list)
     untagged: bool = False
+    script_path: str = ""
 
     def __post_init__(self):
         self.extra = astrals(self.body)
@@ -312,13 +313,14 @@ def extract(root, info, recorded, host_path=None, *, sampled=False):
                 if source.strip():
                     corpus.skipped.append(dict(path=path, name=name, kind=kind, line=start+1))
                 continue
-            body, status = source, "source"
+            body, status, origin = source, "source", ""
             if host is not None and kind in ("passage", "js"):
                 match, collisions = host.lookup(kind, name)
-                if sampled and kind == "js" and match is not None:
+                if kind == "js" and match is not None:
                     # Some Windows builds double the backslashes inside the marker.
                     origin = re.sub(r"[\\/]+", "/", host.scripts[name][0][0]).removeprefix("./")
                     origin = origin.rsplit("/game/", 1)[-1].removeprefix("game/")
+                if sampled and kind == "js" and match is not None:
                     if "/" in origin and origin != path:
                         corpus.warnings.append(dict(code="HOST_SCRIPT_PATH", path=path, name=name))
                         match = None
@@ -334,6 +336,8 @@ def extract(root, info, recorded, host_path=None, *, sampled=False):
                     corpus.warnings.append(dict(code="HOST_"+status.upper(), path=path,
                                                 kind=kind, name=name))
             u = Unit(path, kind, name, header, start+1, source, body, status)
+            # Persist only an exact relative path, never a build machine prefix.
+            u.script_path = origin if origin == path else ""
             if host and kind == "passage":
                 u.untagged = name in host.untagged
             cursor = 0
