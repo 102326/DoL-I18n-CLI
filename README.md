@@ -4,7 +4,7 @@
 
 **仓库只包含工具与自造中性样例。** 输入、译文、审核记录和构建产物都只留在本机。请在仓库之外或忽略的目录中放置真实资料。项目不会联网、启动游戏或执行输入包的脚本。
 
-[Windows 首次接入指南](docs/WINDOWS.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
+[Windows 首次接入指南](docs/WINDOWS.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
 ## Windows 快速验证
 
@@ -14,13 +14,13 @@
 .\dol-i18n.cmd prepare --old 'D:\I18n\old' --new 'D:\I18n\new' --mod 'D:\I18n\old.mod.zip'
 ```
 
-首次运行会保存配置，完成双版本静态对账，生成试验包、诊断副本和本地 `next.txt`。在独立测试配置中按清单核对原包与新版。一次只启用一个同名包。用诊断副本导出首次和刷新后的两份观测，再运行下列命令。若已有对应版本的未压缩编译 HTML，建议在首次准备时加 `--new-host`。
+首次运行会保存配置，完成双版本静态对账，生成试验包、诊断副本和本地 `next.txt`。在独立测试配置中按清单核对原包与新版。一次只启用一个同名包。加载诊断副本后点击右下角的「导出诊断」，确认下载完成，刷新同一页再点一次。下面按默认下载目录复验。若已有对应版本的未压缩编译 HTML，建议在首次准备时加 `--new-host`。
 
 ```powershell
-.\dol-i18n.cmd verify --prepared --pair 'D:\I18n\cold.json' 'D:\I18n\hot.json'
+.\dol-i18n.cmd verify --prepared --captures "$HOME\Downloads"
 ```
 
-没有可安全继承的译文时不会生成空包。按提示检查版本或填写抽样审核表，再运行 `.\dol-i18n.cmd prepare --pilot`。试验包可能只覆盖部分词条。详细步骤见 [Windows 指南](docs/WINDOWS.md)。
+下载目录不同请替换路径。文件重命名或同批次重复试验时，用 `--pair '首次.json' '刷新后.json'` 替代 `--captures`。没有可安全继承的译文时不会生成空包。按提示检查版本或填写抽样审核表，再运行 `.\dol-i18n.cmd prepare --pilot`。试验包可能只覆盖部分词条。详细步骤见 [Windows 指南](docs/WINDOWS.md)。
 
 ## 从中性样例开始
 
@@ -45,7 +45,7 @@ macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用
 .\dol-i18n.cmd run
 ```
 
-`run` 默认只执行静态流程，输出批次目录、完整审核副本和最多 50 条的试验表。可选的 `--dictionary` 指向 UTF-8 CSV 树、带上下文的提取 JSON 或 TypeB 词典。`--snapshot` 可指定旧 CSV 对应的提取 JSON 树。`--old-host` 和 `--new-host` 仅静态读取编译 HTML 的 tw-passagedata，不执行 HTML。配置文件内的相对路径以该文件为基准，命令行路径以工作目录为基准。
+`run` 默认只执行静态流程，输出批次目录、完整审核副本和最多 50 条的试验表。可选的 `--dictionary` 指向 UTF-8 CSV 树、带上下文的提取 JSON 或 TypeB 词典。`--snapshot` 可指定旧 CSV 对应的提取 JSON 树。`--old-host` 和 `--new-host` 静态核对编译 HTML 的 Passage 及带边界标记的用户脚本，不执行 HTML。配置文件内的相对路径以该文件为基准，命令行路径以工作目录为基准。
 
 ```powershell
 .\dol-i18n.cmd run --build --trial --probe
@@ -65,7 +65,7 @@ macOS 或 Linux 将 `.\dol-i18n.cmd` 换成 `python3 -B -m dol_i18n`。也可用
 .\dol-i18n.cmd verify --package "D:\I18n\ModI18N-trial-probe.mod.zip" --runtime "D:\I18n\observation.json"
 ```
 
-在隔离的本地测试环境内加载诊断包后，可从开发者控制台运行 `await window.dolI18nProbe.save()` 手动导出观测 JSON。记录包含 Mod 名称与版本、词条签名和段落哈希，不含原始正文。诊断依赖特定版本的内部接口，未捕获或对不上时不会判定通过。
+在隔离的本地测试环境内，诊断包提供可关闭的导出按钮和手动接口 `await window.dolI18nProbe.save()`。只在明确操作时请求下载。记录包含加载器版本、依赖检查结果、Mod 来源及顺序、词条签名和段落哈希，不含原始正文。诊断依赖特定版本的内部接口，未捕获或对不上时不会判定通过。
 
 重复 `--runtime` 并加 `--check-cache` 可核对冷、热启动顺序。`--json` 提供结构化输出，`--events` 向 stderr 输出进度。退出码 0 表示请求操作成功，2 表示输入无效，3 表示审核或构建被阻断，4 表示校验不符，130 表示用户中断。运行 `python -B -m unittest discover -s tests -v` 可复跑测试。探针模拟测试需要 Node 22+。
 

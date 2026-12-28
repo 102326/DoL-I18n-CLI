@@ -245,3 +245,37 @@ class Alignment(unittest.TestCase):
             series([dict(one,game=""),dict(two,game="")],True)
         with self.assertRaises(Problem):
             series([one,dict(two,game="2.0")],True)
+
+    def test_compiled_js_positions_and_host_only_collisions(self):
+        label = 'node.textContent = "Open";'
+        js = "// 📦\n" + label + "\n"
+        self.source(js, name="widgets/status.js")
+        self.source(":: Menu\nShow\n")
+        host = self.root / "story.html"
+        marker = '/* twine-user-script #1: "game\\widgets\\status.js" */'
+        def write_host(text):
+            # Decoy outside of the story must not merge with the script collection.
+            page = ('<script>/* twine-user-script #3: "status.js" */ignored</script>'
+                    '<tw-storydata hidden><script type="text/twine-javascript">' + text +
+                    '</script><tw-passagedata name="Menu">Show</tw-passagedata></tw-storydata>')
+            host.write_bytes(page.encode())
+        raw = "\n" + js + "\n"
+        write_host(marker + raw + '/* twine-user-script #2: "extra.js" */\n')
+        corpus = self.corpus(self.new, host)
+        row = next(r for r in corpus.rows() if r["kind"] == "js")
+        self.assertEqual(row["pos"], utf16(raw[:raw.index(label)]))
+        self.assertEqual(row["host"], "trimmed")
+        self.assertTrue(any(w["code"] == "HOST_ONLY_JS" for w in corpus.warnings))
+        refs = references([], [dict(js=True, fileName="status.js", pos=row["pos"],
+                                    f=label, t='node.textContent = "打开";')])
+        rows, _ = compare(self.corpus(self.old,host), corpus, refs)
+        self.assertEqual(next(r for r in rows if r["kind"]=="js")["decision"], "auto")
+        for content, code in (
+            (marker + raw + '/* twine-user-script #2: "b/status.js" */' + raw, "HOST_SCRIPT_COLLISION"),
+            (marker + raw.replace("Open", "Other"), "HOST_DIFFERENT"),
+            ("", "HOST_MISSING")
+        ):
+            write_host(content)
+            corpus = self.corpus(self.new, host)
+            self.assertTrue(any(w["code"] == code for w in corpus.warnings))
+            self.assertTrue(all(r["pos"] < 0 for r in corpus.rows() if r["kind"] == "js"))

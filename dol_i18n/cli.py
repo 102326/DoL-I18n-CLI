@@ -83,6 +83,8 @@ def parser():
             packages.add_argument("--package", type=Path, help="待验证的输出 ZIP")
             packages.add_argument("--prepared", action="store_true", help="核对当前项目 prepare 生成的诊断包")
             captures = sub.add_mutually_exclusive_group()
+            captures.add_argument("--captures", type=Path, metavar="DIR",
+                                  help="从指定目录核对本词典唯一一组原名下载，含冷热缓存检查")
             captures.add_argument("--runtime", type=Path, action="append", help="浏览器诊断 JSON，可重复传入")
             captures.add_argument("--pair", nargs=2, type=Path, metavar=("COLD", "HOT"),
                                   help="按顺序提供两次观测，自动核对缓存")
@@ -101,7 +103,8 @@ def dispatch(args, event):
     if name == "verify" and args.pair:
         args.runtime, args.check_cache = args.pair, True
     if name == "verify" and args.standalone:
-        require(not args.runtime and not args.receipt and not args.check_cache and not args.prepared, "RUNTIME_PROJECT",
+        require(not args.runtime and not args.receipt and not args.check_cache
+                and not args.prepared and not args.captures, "RUNTIME_PROJECT",
                 "运行时及清单校验需项目输入")
         return describe(args.package, Path(args.mod) if args.mod else None)[0]
     cfg = project(args)
@@ -141,6 +144,10 @@ def dispatch(args, event):
                 "WRONG_GAME", "包的 GameVersion 与新版输入不符", 4)
         pkg["receipt"] = verify_receipt(args.package, pkg, result["run"], cfg.mod, args.receipt)
         result["package"] = pkg
+        if args.captures:
+            from .observe import capture_pair
+            args.runtime = capture_pair(args.captures, pkg)
+            args.check_cache = True
         if args.check_cache:
             require(args.runtime and len(args.runtime) == 2, "CACHE_INPUT",
                     "缓存核对需要恰好两份观测，可用 --pair cold.json hot.json")
@@ -156,6 +163,7 @@ def dispatch(args, event):
                 require(evidence["passed"], "RUNTIME_MISMATCH", "运行时证据未通过，检查差异清单", 4,
                         source=str(path), observation=evidence.get("record"), errors=evidence["errors"],
                         phase=evidence["phase"], game=evidence["game"], expected_game=pkg["game_dep"],
+                        loader=evidence["loader"], selected_from=evidence["source"],
                         probe_errors=evidence["probe_errors"], entries=evidence["entries"],
                         differences=evidence["differences"][:10])
                 observations.append(evidence)
@@ -198,7 +206,8 @@ def human(name, result):
         runtime = result["runtime"]
         captures = runtime.get("observations", [runtime])
         print(f"替换核对通过  {runtime['entries'].get('exact', 0)} 条  "
-              f"游戏 {captures[0]['game'] or '未读到'}  "
+              f"游戏 {captures[0]['game'] or '未读到'}  加载器 {captures[0]['loader']}  "
+              f"来源 {captures[0]['source']}  "
               f"缓存 {' → '.join(str(c['cache']) for c in captures)}")
         for capture in captures:
             if "record" in capture:

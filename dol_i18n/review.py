@@ -81,6 +81,20 @@ def decisions(path):
         raise Problem("REVIEW_TYPE", "审核表使用 .jsonl 或 .csv")
 
 
+def check_preview(item, reference, csv_file):
+    # Compact JSONL can omit preview fields. When supplied, they must describe the
+    # same source occurrence and candidate that the reviewer actually saw.
+    for field, actual in reference.items():
+        if field not in item:
+            continue
+        if csv_file:
+            actual = safe_cell(str(actual))
+        elif field == "line" and isinstance(item[field], str):
+            actual = str(actual)  # A CSV row round-tripped through JSONL.
+        require(item[field] == actual, "REVIEW_DRIFT",
+                f"{item['id']} 的 {field} 已被改动", 3)
+
+
 def apply(run, rows, refs, path):
     by_id = {row["id"]: row for row in rows}
     by_ref = {ref["id"]: ref for ref in refs}
@@ -104,19 +118,19 @@ def apply(run, rows, refs, path):
         if not action:
             require(not value, "NO_ACTION", f"{key} 填了译文但未指定 approve", 3)
             continue
+        csv_file = path.suffix.lower() == ".csv"
         if key in by_ref:
-            require(action == "retire" and not value and not by_ref[key].get("new_id"),
+            ref = by_ref[key]
+            check_preview(item, dict(path=ref["path"] or ref["filename"], name=ref["name"],
+                                     original=ref["original"], candidates=ref["translation"]), csv_file)
+            require(action == "retire" and not value and not ref.get("new_id"),
                     "BAD_RETIRE", f"{key} 只能显式 retire 未映射旧记录", 3)
             retired.add(key)
             continue
         row = by_id[key]
-        # A row ID is sufficient in compact JSONL. Reject accidentally shuffled preview columns.
-        for field in ("path", "name", "original"):
-            actual = row[field]
-            if path.suffix.lower() == ".csv":
-                actual = safe_cell(actual)
-            require(field not in item or item[field] == actual, "REVIEW_DRIFT",
-                    f"{key} 的 {field} 已被改动", 3)
+        check_preview(item, dict(path=row["path"], name=row["name"], line=row["line"],
+                                 original=row["original"], previous=row["previous"],
+                                 candidates=" | ".join(row["candidates"])), csv_file)
         if action == "accept":
             require(not value and len(row["candidates"]) == 1, "CANDIDATE_COUNT",
                     f"{key} 需要唯一候选且保留 translation 为空", 3)

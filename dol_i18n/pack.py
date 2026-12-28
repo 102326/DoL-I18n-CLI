@@ -178,7 +178,7 @@ def describe(candidate, base=None, units=None):
         if PROBE in z.namelist() or PROBE in boot.get("scriptFileList_earlyload", []):
             require(boot.get("scriptFileList_earlyload", [])[:1] == [PROBE] and
                     z.read(PROBE) == _probe_data(dictionary_hash),
-                    "PROBE_CHANGED", "诊断脚本及其位置不符合预期", 4)
+                    "PROBE_CHANGED", "诊断脚本版本、签名或位置不符。请用当前 CLI 重新生成诊断包", 4)
     result = dict(path=str(candidate), sha256=hashfile(candidate),
                   dictionary_sha256=dictionary_hash, mod_version=boot["version"],
                   game_dep=game_dep(boot), target_count=len(targets),

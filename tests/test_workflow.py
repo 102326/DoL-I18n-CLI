@@ -155,7 +155,8 @@ class Workflow(unittest.TestCase):
             script=z.read(PROBE).decode()
         boot,payload=inspect_mod(probe)
         units=list(read_lines(Path(res["folder"])/"units.jsonl"))
-        for mode in ("cold","hot","skip","drift","stale","throw","unsupported","duplicate","swapped","version-gate"):
+        for mode in ("cold","hot","skip","drift","stale","throw","unsupported","duplicate","swapped","version-gate",
+                     "bad-dependency","no-checker"):
             with self.subTest(mode=mode):
                 request=dict(probe=script,dictionary=payload,units=units,version=boot["version"],
                              game="9.1.0" if mode == "version-gate" else "2.0.0",mode=mode)
@@ -172,6 +173,11 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(out["runtime"]["cache"],"hit" if mode=="hot" else "miss")
                 else:
                     self.assertEqual(out["code"],"RUNTIME_MISMATCH")
+                    if mode == "bad-dependency":
+                        self.assertEqual(out["details"]["entries"], {"exact": 50})
+                        self.assertIn("dependency_failed", out["details"]["errors"])
+                    if mode == "no-checker":
+                        self.assertIn("dependency_unverified", out["details"]["errors"])
                     if mode == "version-gate":
                         self.assertIn("game_version", out["details"]["errors"])
                         self.assertEqual(out["details"]["game"], "9.1.0")
@@ -340,6 +346,35 @@ class Workflow(unittest.TestCase):
         paired = self.cli("verify", "--prepared", "--pair", *files)
         self.assertEqual(paired["runtime"]["entries"], {"exact": 44})
         self.assertEqual(paired["runtime"]["cache"], ["miss", "hit"])
+        self.assertEqual(paired["runtime"]["observations"][0]["loader"], "2.101.1")
+        self.assertEqual(paired["runtime"]["observations"][0]["source"], "Local")
+        captures = self.root / "downloads"
+        captures.mkdir()
+        (captures / "unrelated.json").write_bytes(b"not valid JSON")
+        (captures / "dol-i18n-aaaaaaaaaaaa-123-miss.json").write_bytes(b"unrelated")
+        (captures / "subfolder").mkdir()
+        for file in files:
+            value = read_json(file)
+            prefix = "dol-i18n-" + value["dictionary"][:12]
+            filename = f"{prefix}-{value['capturedAt']}-{value['cache']}.json"
+            write_json(captures / filename, value)
+            write_json(captures / "subfolder" / filename, value)
+        inferred = self.cli("verify", "--prepared", "--captures", captures)
+        self.assertEqual(inferred["runtime"]["cache"], ["miss", "hit"])
+        extra = captures / (prefix + "-9999999999999-hit.json")
+        write_json(extra, value)
+        self.assertEqual(self.cli("verify", "--prepared", "--captures", captures, code=4)["code"],
+                         "CAPTURE_COUNT")
+        extra.unlink()
+        (captures / filename).unlink()
+        self.assertEqual(self.cli("verify", "--prepared", "--captures", captures, code=4)["code"],
+                         "CAPTURE_COUNT")
+        captured = read_json(files[1])
+        for changed in (dict(loader="2.101.2"), dict(source="IndexDB")):
+            write_json(files[1], dict(captured, **changed))
+            self.assertEqual(self.cli("verify", "--prepared", "--pair", *files,
+                                      code=4)["code"], "MOD_ORDER_CHANGED")
+        write_json(files[1], captured)
         self.assertEqual(self.cli("verify", "--prepared", "--pair", *reversed(files),
                                   code=4)["code"], "CACHE_SEQUENCE")
         self.assertEqual(self.cli("verify", "--prepared", "--pair", files[0], files[0],
@@ -363,3 +398,20 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.cli("prepare",code=3)["code"], "NO_EARLYLOAD")
         self.assertFalse((cfg.output/"packages").exists())
         self.assertEqual(self.cli("build","--trial")["build"]["stats"]["selected"], 44)
+
+    def test_review_candidates_and_retirements_cannot_be_detached(self):
+        fixture(self.root)
+        result = self.cli("run")
+        reviews = list(read_lines(Path(result["folder"]) / "review.jsonl"))
+        decision = next(r for r in reviews if r["name"] == "MoveA")
+        old = [r for r in reviews if r["id"].startswith("ref-")]
+        self.assertEqual(len(old), 2)
+        examples = (dict(decision, action="accept", candidates="另一组候选"),
+                    dict(old[0], action="retire", id=old[1]["id"]))
+        path = self.root / "decision.jsonl"
+        for example in examples:
+            write_lines(path, [example])
+            self.assertEqual(self.cli("validate", "--review", path, code=3)["code"],
+                             "REVIEW_DRIFT")
+        write_lines(path, [dict(run=result["run"], id=old[0]["id"], action="retire")])
+        self.assertEqual(self.cli("validate", "--review", path)["validation"]["review_actions"], 1)

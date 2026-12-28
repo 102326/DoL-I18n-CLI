@@ -68,11 +68,11 @@ def handoff(config, cfg, result, rows, boot):
 1. 旧版加载原包，确认原译正常，记录版本和 Mod 顺序。
 2. 新版加载普通试验包，检查实际界面、交互及日志。
 {ordinary['path']}
-3. 切换到诊断包。等待加载完成，导出一次，刷新同一页后再次导出。
+3. 切换到诊断包。加载完成后点右下角的“导出诊断”，确认文件已下载。刷新同一页后再导出一次。
 {probe['path']}
-控制台命令
-await window.dolI18nProbe.save()
-4. 在 CLI 目录用实际导出路径替换下方文件名，按首次、刷新后的顺序核对。
+4. 在 CLI 目录执行以下 PowerShell 命令。若下载位置不同请改成实际目录。
+.\\dol-i18n.cmd verify -c {config_arg} --prepared --captures "$HOME\\Downloads"
+同一词典有多组记录时，按首次、刷新后的顺序替换下面的文件名。
 .\\dol-i18n.cmd verify -c {config_arg} --prepared --pair 'cold.json' 'hot.json'
 5. 回到旧版和原包复核，另存实测结果。此清单会随重建更新。
 分析目录 {result['folder']}

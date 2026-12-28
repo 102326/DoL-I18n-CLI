@@ -95,12 +95,18 @@ def detect_version(root, version, recorded):
 
 
 class StoryHTML(HTMLParser):
-    """Only collect compiled tw-passagedata text. Ignore scripts and external resources."""
+    """Read static passage and script boundaries without executing or fetching anything."""
+    # SC2DataInfoCache splits at these markers, including whitespace after the comment.
+    script_marker = re.compile(r"""/\* twine-user-script #[0-9]+: "([^'"]+)" \*/""")
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.current = None
         self.parts = []
         self.passages = {}
+        self.scripts = defaultdict(list)
+        self.in_story = False
+        self.in_script = False
 
     def handle_starttag(self, tag, attrs):
         if tag == "tw-passagedata":
@@ -111,15 +117,37 @@ class StoryHTML(HTMLParser):
             self.parts = []
         elif self.current:
             raise Problem("HOST_MARKUP", "tw-passagedata 内存在未转义 HTML，无法可靠还原")
+        elif tag == "tw-storydata":
+            self.in_story = True
+        elif self.in_story and tag == "script":
+            self.in_script = True
+            self.parts = []
 
     def handle_data(self, data):
-        if self.current:
+        if self.current or self.in_script:
             self.parts.append(data)
 
     def handle_endtag(self, tag):
         if tag == "tw-passagedata" and self.current:
             self.passages[self.current] = "".join(self.parts)
             self.current = None
+        elif tag == "tw-storydata":
+            self.in_story = False
+        elif tag == "script" and self.in_script:
+            blocks = self.script_marker.split("".join(self.parts))
+            for path, body in zip(blocks[1::2], blocks[2::2]):
+                name = path.replace("\\", "/").rsplit("/", 1)[-1]
+                self.scripts[name].append((path, body))
+            self.in_script = False
+            self.parts = []
+
+    def lookup(self, kind, name):
+        if kind == "passage":
+            return self.passages.get(name), []
+        scripts = self.scripts.get(name, ())
+        if len(scripts) > 1:
+            return None, [path for path, _ in scripts]
+        return (scripts[0][1] if scripts else None), []
 
 
 def compiled(path):
@@ -130,9 +158,9 @@ def compiled(path):
         for chunk in iter(lambda: stream.read(512 * 1024), ""):
             parser.feed(chunk)
     parser.close()
-    require(parser.passages and parser.current is None, "HOST_FORMAT",
+    require(parser.passages and parser.current is None and not parser.in_script, "HOST_FORMAT",
             "未找到完整 tw-passagedata，请提供未压缩的编译 HTML 或省略 host 参数")
-    return parser.passages
+    return parser
 
 
 def astrals(s):
@@ -254,12 +282,17 @@ def extract(root, info, recorded, host_path=None):
                     corpus.skipped.append(dict(path=path, name=name, kind=kind, line=start+1))
                 continue
             body, status = source, "source"
-            if host is not None and kind == "passage":
-                body = host.get(name, "")
-                status = ("missing" if name not in host else "exact" if body == source
+            if host is not None and kind in ("passage", "js"):
+                match, collisions = host.lookup(kind, name)
+                body = match or ""
+                status = ("missing" if match is None else "exact" if body == source
                           else "trimmed" if source.strip() == body.strip() else "different")
-                if status in ("missing", "different"):
-                    corpus.warnings.append(dict(code="HOST_"+status.upper(), path=path, name=name))
+                if collisions:
+                    corpus.warnings.append(dict(code="HOST_SCRIPT_COLLISION", path=path,
+                                                name=name, paths=collisions))
+                elif status in ("missing", "different"):
+                    corpus.warnings.append(dict(code="HOST_"+status.upper(), path=path,
+                                                kind=kind, name=name))
             u = Unit(path, kind, name, header, start+1, source, body, status)
             cursor = 0
             for n in range(start, end):
@@ -281,7 +314,9 @@ def extract(root, info, recorded, host_path=None):
             corpus.warnings.append(dict(code="TARGET_COLLISION", kind=target[0],
                                         name=target[1], paths=[u.path for u in units]))
     if host is not None:
-        for name in sorted(set(host)-{u.name for u in corpus.units}-RESERVED):
+        for name in sorted(set(host.passages) - {u.name for u in corpus.units if u.kind == "passage"} - RESERVED):
             corpus.warnings.append(dict(code="HOST_ONLY", name=name))
+        for name in sorted(set(host.scripts) - {u.name for u in corpus.units if u.kind == "js"}):
+            corpus.warnings.append(dict(code="HOST_ONLY_JS", name=name))
     require(corpus.units, "NO_UNITS", f"{root} 没有可定位的文本单元")
     return corpus

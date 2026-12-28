@@ -5,7 +5,7 @@
   const w = window;
   if (w.dolI18nProbe) return;
   const state = {
-    schema: "dol-i18n/probe-1", dictionary: "__DOL_DICTIONARY_HASH__",
+    schema: "dol-i18n/probe-2", dictionary: "__DOL_DICTIONARY_HASH__",
     phase: "armed", cache: "unknown", version: "", order: [], targets: [],
     startedAt: Date.now(), protocol: w.location?.protocol || "unknown",
     game: "", errors: [], calls: 0, runs: 0
@@ -26,6 +26,18 @@
     // The normal ModLoader cache is empty *during* earlyload. Read final order at export.
     const observation = JSON.parse(JSON.stringify(state));
     observation.capturedAt = Date.now();
+    // An apparently complete replacement can still have missing or late dependencies.
+    // Query the loader at manual export, never change its checks or its selection.
+    observation.dependencies = null;
+    observation.loader = "";
+    observation.source = "";
+    try {
+      observation.loader = String(w.modUtils.version ?? "");
+      const selected = w.modUtils.getModAndFromInfo?.("ModI18N");
+      observation.source = String(selected?.from ?? "");
+      const result = w.modSC2DataManager.getDependenceChecker?.()?.check?.();
+      if (typeof result === "boolean") observation.dependencies = result;
+    } catch { observation.errors.push("loader_check_unavailable"); }
     try {
       observation.order = Array.from(w.modUtils.getModListNameNoAlias(), name => {
         const mod = w.modUtils.getMod(name);
@@ -44,11 +56,60 @@
       const link = document.createElement("a");
       const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], {type:"application/json"}));
       link.href = url;
-      link.download = "dol-i18n-" + obj.dictionary.slice(0,12) + "-" + Date.now() + ".json";
+      link.download = "dol-i18n-" + obj.dictionary.slice(0,12) + "-" + obj.capturedAt + "-" + obj.cache + ".json";
       try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 2000); }
-      return {phase:obj.phase, targets:obj.targets.length, errors:obj.errors};
+      return {phase:obj.phase, cache:obj.cache, targets:obj.targets.length, errors:obj.errors,
+              requested:link.download};
     }
   });
+  // A real click per page keeps the two exports explicit. Never download on load.
+  // The removable control belongs to the diagnostic copy, outside tw-storydata.
+  let exportButton;
+  function refreshButton() {
+    if (!exportButton) return;
+    exportButton.disabled = state.phase === "replacing";
+    exportButton.textContent = exportButton.disabled ? "正在替换…" : "导出诊断 · " + state.cache;
+  }
+  function showControl() {
+    try {
+      const d = w.document;
+      if (!d?.body || exportButton) return;
+      const host = d.createElement("div");
+      host.id = "dol-i18n-probe-control";
+      host.style.cssText = "all:initial;position:fixed;right:12px;bottom:12px;z-index:2147483646";
+      const panel = host.attachShadow({mode:"open"});
+      exportButton = d.createElement("button");
+      const close = d.createElement("button");
+      for (const b of [exportButton, close]) {
+        b.type = "button";
+        b.style.cssText = "background:#182536;color:white;font:14px system-ui;padding:6px 10px;" +
+                          "border:1px solid #a4b6cf;border-radius:6px;cursor:pointer";
+        panel.appendChild(b);
+      }
+      close.textContent = "×";
+      close.setAttribute("aria-label", "隐藏诊断按钮");
+      close.onclick = () => host.remove();
+      exportButton.title = "下载本次启动的本地诊断文件，完成后请检查下载目录";
+      exportButton.onclick = async () => {
+        const button = exportButton;
+        button.disabled = true;
+        try {
+          const result = await w.dolI18nProbe.save();
+          button.textContent = "请核对下载 · " + result.cache;
+          button.title = result.requested;
+        } catch {
+          button.textContent = "未能导出，请检查加载状态";
+        } finally {
+          button.disabled = false;
+        }
+      };
+      refreshButton();
+      d.body.appendChild(host);
+    } catch { /* The manual reporting API works independently of the control. */ }
+  }
+  if (w.document?.readyState === "complete") showControl();
+  else w.addEventListener?.("load", showControl, {once:true});
+
   function describe() {
     try {
       const now = w.modSC2DataManager?.getModLoader?.()?.getModByNameOne?.("ModI18N")?.mod;
@@ -130,6 +191,7 @@
     }
     patch(runtime, "startReplace", async function (...args) {
       state.phase = "replacing";
+      refreshButton();
       state.runs++;
       describe();
       const local = [];
@@ -144,6 +206,7 @@
       } finally {
         restore(local);
         restore(cleanup);
+        refreshButton();
       }
     }, cleanup);
   } catch {

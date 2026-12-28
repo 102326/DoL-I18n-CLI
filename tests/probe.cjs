@@ -46,10 +46,14 @@ async function test({probe, dictionary, units, version, mode, game}) {
   const window = {
     modI18N:mode==="unsupported" ? {} : runtime,
     modUtils:{
+      version:"2.101.1",
+      getModAndFromInfo:()=>({from:mode==="other-source" ? "IndexDB" : "Local"}),
       getModListNameNoAlias:()=>loading ? [] : mode==="duplicate"?["ModI18N","ModI18N"]:["ModI18N"],
       getMod:()=>({version})
     },
-    modSC2DataManager:{getModLoader:()=>({getModByNameOne:()=>({mod:{version:mode==="swapped"?"wrong":version}})}),getSC2DataInfoCache:()=>({
+    modSC2DataManager:{
+      getDependenceChecker:()=>mode==="no-checker" ? undefined : { check:()=>mode!=="bad-dependency" },
+      getModLoader:()=>({getModByNameOne:()=>({mod:{version:mode==="swapped"?"wrong":version}})}),getSC2DataInfoCache:()=>({
       passageDataItems:{map:new Map([["Version",{content:'"v'+game+'"'}]])}
     })}
   };

@@ -140,7 +140,7 @@ def analyze(cfg, state, event):
                                    for k in sorted({t["source"] for t in ledger})},
                    audit=dict(Counter(a["state"] for a in audit if a["side"] == "new")),
                    warnings=dict(Counter(w["code"] for w in warnings)),
-                   host="compiled_passages" if cfg.new_host else "source_only")
+                   host="compiled_passages_and_js" if cfg.new_host else "source_only")
     return data, summary
 
 

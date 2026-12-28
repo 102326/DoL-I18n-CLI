@@ -11,16 +11,18 @@
 ```
 
 - 路径只填一次。默认配置是当前目录的 `dol-i18n.json`，复跑只需 `.\dol-i18n.cmd prepare`。已有配置不会被覆盖。另一对版本请在各命令都加 `-c 'D:\I18n\另一组\pair.json'`，每个项目用独立输出目录。
-- 第一次就有对应版本的未压缩编译 HTML 时，可加 `--new-host 'D:\I18n\new.html'`。它能提前核对正文和编译后的空白变化。已有配置也可直接编辑其中的 `new_host`。没有 HTML 时，首轮按源码回放，结合诊断结果判断实际差异。
+- 第一次就有对应版本的未压缩编译 HTML 时，可加 `--new-host 'D:\I18n\new.html'`。它能提前核对正文、编译后的空白变化和有边界标记的脚本。已有旧版 HTML 时也可以加 `--old-host`。已有配置也可直接编辑其中的 `new_host`。没有 HTML 时，首轮按源码回放，结合诊断结果判断实际差异。
 - 优先打开输出的 `next.txt`。它列出本次版本、依赖、试验副本位置及实测步骤。`spot-check.csv` 从已选择的译文中抽取最多 12 条，优先列出同文不同译、人工批准项和脚本。它只供核对，编辑请用 `-pilot.csv`。
 - 若提示 `EMPTY_OUTPUT`，先核对旧包 GameVersion 和两版 version 文件。也可在打印的 `-pilot.csv` 中审核少量可定位行，保存后执行 `.\dol-i18n.cmd prepare --pilot`。之后如需保留这些决定，每次重新准备都带 `--pilot`。只有明确指定的审核表会生效。
-- 在测试配置中依次核对原版和原包、新版和普通试验包、新版和诊断包。一次只能启用一个同名包。等待诊断版加载完成后，在控制台执行 `await window.dolI18nProbe.save()`。记录导出文件位置。刷新同一页，加载完成后重复一次。
+- 在测试配置中依次核对原版和原包、新版和普通试验包、新版和诊断包。一次只能启用一个同名包。等待诊断版界面加载完成，点右下角的「导出诊断」，确认浏览器已下载第一份 JSON。刷新同一页，加载完成后再点一次。按钮右侧的 × 可以隐藏控件。普通包没有该控件。
 
-用实际的两份 JSON 路径替换下方示例。无需重命名。只有一份时用 `--runtime '实际路径.json'`，不判断冷热启动。
+保留原文件名。在 PowerShell 中运行以下命令。若下载位置不同，用实际目录替换示例。
 
 ```powershell
-.\dol-i18n.cmd verify --prepared --pair 'D:\I18n\cold.json' 'D:\I18n\hot.json'
+.\dol-i18n.cmd verify --prepared --captures "$HOME\Downloads"
 ```
+
+只匹配指定目录这一层、当前词典前缀的两份导出。同词典已多次试验或文件改过名时，用 `--pair '首次文件路径' '刷新后文件路径'` 替换 `--captures "$HOME\Downloads"`。只有一份时用 `--runtime '实际路径.json'`，不判断冷热启动。
 
 这一步会校验当前项目的试验诊断包、清单、顺序及冷启动 miss 和热启动 hit。只执行 `verify --prepared` 时仅检查本地文件。最后仍要在界面检查文字、交互和回退。遇到加载限制请保留记录，不更改浏览器安全策略。
 
@@ -54,7 +56,7 @@ $c = 'D:\I18n\pair.json'
 | 旧包 | `mod` | 明文 ModI18N ZIP，根目录有 boot.json 和 i18n.json。只有完整游戏 HTML、二次打包文件或加密外壳时先用 `--sources-only`。 |
 | CSV 或 JSON | `dictionary` | 可选。可使用导出 ZIP、utf8 目录、原始 JSON 树、单个 TypeB 词典。CSV 按文件保留相对路径和键。 |
 | 对应的旧提取快照 | `snapshot` | 可选。仅与 dictionary 搭配。必须来自同一批旧词典，能核对 filepath、key、original、passage、pos。 |
-| 编译 HTML | `old_host`、`new_host` | 可选。若有对应版本的未压缩 HTML，建议填写。仅对照 tw-passagedata。压缩、缺段或前置 Mod 改写仍可能影响定位。 |
+| 编译 HTML | `old_host`、`new_host` | 可选。若有对应版本的未压缩 HTML，建议填写。静态对照 tw-passagedata 和 twine-user-script 边界。压缩、缺段或前置 Mod 改写仍可能影响定位。 |
 
 先看 `doctor` 的实际解释器、旧包依赖和源版本。`MOD_OLD_VERSION_UNVERIFIED` 表示该旧包不会直接提供自动译文。`SOURCE_ONLY` 表示仅在源码位置上回放。未提供旧源码时仍可生成候选。遇到 CSV 重键或快照失配，可先执行 `run -c $c --no-dictionary` 只核对原包与源码，后面的 build 和 verify 也要带相同参数。
 
@@ -78,7 +80,7 @@ $review = 'D:\I18n\.dol-i18n\review\替换为屏幕显示的批次-pilot.csv'
 
 1. 在隔离的测试配置中用旧版与原包跑一次对照。记录游戏、加载器、依赖和 Mod 顺序，确认旧译本身可用。
 2. 在新版只启用一个同名汉化包。先试普通副本，核对固定界面、场景文本、可见属性和控制台错误，再换诊断副本。原包、普通包、探针包不能并排启用。不要把 demo 壳放进游戏。
-3. 在测试配置第一次加载诊断副本。等替换和界面加载完成，再在开发者控制台执行下列命令。先保留第一次导出，刷新同一页面后再次导出。不要为得到 miss 清理日常浏览器数据。
+3. 在测试配置第一次加载诊断副本。等替换和界面加载完成，用诊断按钮导出，确认下载完成后刷新并再次导出。也可以在开发者控制台手动调用下列接口。返回的 requested 是申请下载的文件名，仍需确认实际文件。不要为得到 miss 清理日常浏览器数据。
 
 ```js
 await window.dolI18nProbe.save()
@@ -100,6 +102,11 @@ $pkg = 'D:\I18n\替换为实际生成目录\ModI18N-trial-probe.mod.zip'
 
 | 提示或文件 | 下一步 |
 |---|---|
+| `CAPTURE_COUNT` | 目录中找不到唯一一组当前词典的观测。确认两次下载已完成，再用 `--pair` 选定两份文件。 |
+| `dependency_failed` | 加载器检测到依赖冲突。核对日志、所需 Mod、版本和顺序，包含其他启用的 Mod。 |
+| `dependency_unverified`、`loader_unavailable`、`source_unavailable` | 当前加载器未暴露预期接口。保留版本和日志，不能确认运行时兼容。 |
+| `MOD_ORDER_CHANGED` | 核对加载器、游戏、页面协议、选包来源和 Mod 顺序，尤其留意 IndexedDB 中的同名包。 |
+| `PROBE_SCHEMA`、`PROBE_CHANGED` | 用手中的 CLI 重新 prepare，并用新诊断副本重新导出。旧版探针没有依赖或选包来源证据。 |
 | `CONFIG_CONFLICT` | 当前参数与已有项目不同，检查配置或为另一对输入新建独立项目。 |
 | `NO_PREPARED` 或 `STALE_PREPARED` | 当前项目未完成准备或输入已改变。复核配置和抽样表后重新执行 prepare。 |
 | `PREPARED_RECEIPT` | 当前试验包或清单缺失或有改动。保留副本，核对来源后再准备。 |
