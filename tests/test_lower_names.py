@@ -232,6 +232,41 @@ def mixed(text=MIXED, *, widget=True, body=WIDGETS, helpers=HELPERS, **opts):
 @patch("dol_i18n.pronouns.WIDGET_SHA256", sha(WIDGETS))
 @patch("dol_i18n.lower_names.HELPERS", {path: sha(s) for path, s in HELPERS.items()})
 class MixedLowerNames(unittest.TestCase):
+    def test_outer_call_does_not_authorize_an_inner_slot_or_its_assignment(self):
+        # Tiny synthetic widgets. Only the outer garment has a proven provider.
+        text, old = LINE+" <<undies>>", OLD+" <<undies>>"
+        prefix = '<<widget "undies">>\n'
+        for slot in ("under_lower", "genitals"):
+            read = f"<<set _text_output to $worn.{slot}.name>>"
+            proposed = read.replace(".name>>", ".cn_name_cap>>")
+            body = prefix+read+"\n<</widget>>"
+            entry = dict(pN="Widgets Text", f=read, t=proposed, pos=utf16(prefix))
+            package = data(text=text, translation=old)
+            package["typeB"][STORY].append(entry)
+
+            def source():
+                c = mixed(text, body=body)
+                u = c.units[-1]
+                u.rows.append(dict(id="inner", name=u.name, kind=u.kind, path=u.path, line=2,
+                                   position=len(prefix), pos=utf16(prefix), original=read, key="",
+                                   host=u.host, context=u.context, body_hash=u.body_hash))
+                return c
+
+            with self.subTest(slot=slot), patch("dol_i18n.pronouns.WIDGET_SHA256", sha(body)):
+                rows, refs, units = compare_inputs(package, source(), source())
+                outer, provider, inner = rows
+                self.assertEqual((outer["translation"], provider["translation"]), (SAFE+" <<undies>>", LABEL))
+                self.assertEqual(inner["decision"], "review")
+                self.assertIn("variable", inner["issues"])
+                _, stats = finalize("x", rows, refs, units=units)
+                self.assertEqual(stats["history"], {"retained": 1, "replaced": 1, "unresolved": 1})
+                payload = compile_payload(package, rows, refs)
+                self.assertEqual(len(replay(payload, units)), 2)
+                payload["typeB"][STORY].append(entry)
+                with self.assertRaises(Problem) as failure:
+                    replay(payload, units)
+                self.assertEqual(failure.exception.code, "UNSAFE_TEXT")
+
     def test_both_source_and_compiled_widget_tags_must_match(self):
         from dol_i18n.pipeline import _unit_row
         from dol_i18n.sources import extract, inventory as files
