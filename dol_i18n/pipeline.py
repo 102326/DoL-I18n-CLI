@@ -113,6 +113,8 @@ def _unit_row(unit):
         result["script_path"] = unit.script_path
     if unit.untagged and unit.header == ":: "+unit.name:
         result["untagged"] = True
+    if unit.widget:
+        result["widget"] = True
     return result
 
 
@@ -174,10 +176,15 @@ def analyze(cfg, state, event):
                 units=[_unit_row(u) for u in new.units])
     repeats = [r for r in rows if r.get("repeat_count") and r["decision"] == "auto"]
     recognized = [r["pronouns"] for r in rows if r.get("pronouns") and r["decision"] == "auto"]
+    mixed = [r["lower_calls"] for r in rows if r.get("lower_calls") and r["decision"] == "auto"]
+    # PowerShell's default JSON reader rejects object keys differing only in case (He/he).
+    calls = Counter(n for names in mixed for n in names)
     summary = dict(primary=count, targets=len(rows), unmatched_old=len(retired), review_groups=len(grouped),
                    exact_repeats=dict(groups=len({identity(r) for r in repeats}), entries=len(repeats)),
                    lower_names=dict(Counter(r["lower_name"] for r in rows
                                             if r.get("lower_name") and r["decision"] == "auto")),
+                   lower_mixed=dict(rows=len(mixed), calls=sum(calls.values()),
+                                    by_macro=[dict(name=n, count=c) for n, c in sorted(calls.items())]),
                    pronouns=dict(omission_rows=sum("omitted" in p for p in recognized),
                                  output_rows=sum("output" in p for p in recognized),
                                  omitted=dict(Counter(k for p in recognized for k in p.get("omitted", ())))),

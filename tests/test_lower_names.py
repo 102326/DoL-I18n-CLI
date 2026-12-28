@@ -1,6 +1,8 @@
 """Neutral data. Pin the test bodies, never bypass the location checks."""
 from copy import deepcopy
-from pathlib import PurePosixPath
+from html import escape
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -208,3 +210,122 @@ class LowerNames(unittest.TestCase):
         rows[1].update(translation="", decision="skipped")
         with self.assertRaises(Problem):
             finalize("x", rows, refs, units=units)
+
+
+WIDGETS = '<<widget "he">>reader<</widget>>'
+HELPERS = {"03-JavaScript/base.js": "outfit();", "03-JavaScript/base-clothing.js": "clothing();",
+           "03-JavaScript/sextoys.js": "checkSize();"}
+MIXED = "<<He>> folds $worn.lower.name near <<his>> bag. <<He>> waits."
+CHINESE = "<<He>>把$worn.lower.cn_name_cap叠放在<<his>>包边。<<He>>等着。"
+
+
+def mixed(text=MIXED, *, widget=True, body=WIDGETS, helpers=HELPERS, **opts):
+    c = inventory(text=text, bodies={**SCRIPTS, **helpers}, **opts)
+    u = Unit("base-system/text.twee", "passage", "Widgets Text", ":: Widgets Text [widget]",
+             1, body, body, "exact")
+    u.widget = widget
+    c.add(u)
+    return c
+
+
+@patch("dol_i18n.lower_names.PINS", PINS)
+@patch("dol_i18n.pronouns.WIDGET_SHA256", sha(WIDGETS))
+@patch("dol_i18n.lower_names.HELPERS", {path: sha(s) for path, s in HELPERS.items()})
+class MixedLowerNames(unittest.TestCase):
+    def test_both_source_and_compiled_widget_tags_must_match(self):
+        from dol_i18n.pipeline import _unit_row
+        from dol_i18n.sources import extract, inventory as files
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "base-system" / "text.twee"
+            src.parent.mkdir()
+            host = root / "page.html"
+            for header, tags, expected in [(" [widget]", 'tags="widget"', True),
+                                           ("", 'tags="widget"', False), (" [widget]", "", False),
+                                           (" [widget]", 'tags="widget" tags=""', False)]:
+                src.write_text(":: Widgets Text"+header+"\n"+WIDGETS, encoding="utf8")
+                host.write_text(f'<tw-storydata><tw-passagedata name="Widgets Text" {tags}>'
+                                f'{escape(WIDGETS)}</tw-passagedata></tw-storydata>', encoding="utf8")
+                unit, = extract(root, {"version": "0.1", "prefix": ""}, files(root), host).units
+                self.assertEqual(unit.widget, expected)
+                self.assertEqual(_unit_row(unit).get("widget", False), expected)
+
+    def test_guarded_print_keeps_every_call_on_its_side_of_the_read(self):
+        from dol_i18n.lower_names import FALLBACK, LOCAL
+        for text, old, calls in [
+            (MIXED, CHINESE, ["He", "his", "He"]),
+            (LINE+"<<he>><<him>>", OLD+"<<he>><<him>>", ["he", "him"]),
+            ("<<undies>>"+LINE+"<<person>>", "<<undies>>"+OLD+"<<person>>", ["undies", "person"]),
+            ("<<nervously>>"+LINE+"<<bottom>>", "<<nervously>>"+OLD+"<<bottom>>", ["nervously", "bottom"]),
+        ]:
+            with self.subTest(calls=calls):
+                rows, refs, units = compare_inputs(data(text=text, translation=old), mixed(text), mixed(text))
+                self.assertEqual(rows[0]["translation"], old.replace(LOCAL, FALLBACK))
+                self.assertEqual(rows[0]["lower_calls"], calls)
+                self.assertEqual(rows[0]["candidates"], [old])
+                _, stats = finalize("x", rows, refs, units=iter(units))
+                self.assertEqual(stats["history"], {"retained": 1, "replaced": 1})
+                package = compile_payload(data(), rows, refs)
+                self.assertEqual(len(replay(package, units)), 2)
+                self.assertEqual(sum(x["context_deferred"] for x in replay(package).values()), 2)
+
+    def test_reject_moved_read_moved_macro_dropped_call_and_extra_arguments(self):
+        from dol_i18n.lower_names import FALLBACK, LOCAL
+        for value in [CHINESE.replace("<<his>>", ""), CHINESE.replace("<<He>>", "<<he>>"),
+                      CHINESE.replace("<<his>>", "<<his 1>>"), CHINESE+"<<He>>",
+                      "<<He>><<his>>"+OLD+"<<He>>", "<<his>>"+OLD+"<<He>><<He>>",
+                      CHINESE.replace(LOCAL, LOCAL+".field"), CHINESE+"<<set $value to 1>>"]:
+            with self.subTest(value=value):
+                rows, _, units = compare_inputs(data(text=MIXED, translation=value), mixed(), mixed())
+                self.assertEqual(rows[0]["decision"], "review")
+                bad = data(text=MIXED, translation=value.replace(LOCAL, FALLBACK))
+                for context in (units, None):
+                    with self.assertRaises(Problem):
+                        replay(bad, context)
+
+    def test_state_writes_unknowns_and_delayed_text_stay_in_review(self):
+        for call in ["person1", "generate1", "lowerstrip", "flaunting", "steed_text", "incggpenisinsecurity",
+                     "Penisremarkquote", "unknown", "he 1", "He 'Pat'", "his "]:
+            macro = "<<"+call+">>"
+            en, zh = macro+LINE, macro+OLD
+            with self.subTest(call=call):
+                rows, _, _ = compare_inputs(data(text=en, translation=zh), mixed(en), mixed(en))
+                self.assertEqual(rows[0]["decision"], "review")
+        start = "<<addinlineevent>>\n"
+        def snippet():
+            return mixed(before=start, after="\n<</addinlineevent>>")
+        rows, _, _ = compare_inputs(data(text=MIXED, translation=CHINESE, before=start), snippet(), snippet())
+        self.assertEqual(rows[0]["decision"], "review")
+
+    def test_dependency_identity_and_extra_definitions_on_both_sides(self):
+        choices = [mixed(widget=False), mixed(body=WIDGETS+" "), mixed(), mixed(), mixed()]
+        choices[2].add(deepcopy(choices[2].units[-1]))
+        choices[3].add(Unit("other.twee", "passage", "Other", ":: Other", 1,
+                            "", '<<widget "he">>other<</widget>>', "exact"))
+        choices[4].units[-1].path = "other.twee"
+        request = data(text=MIXED, translation=CHINESE)
+        rows, refs, units = compare_inputs(request, mixed(), mixed())
+        package = compile_payload(request, rows, refs)
+        for index, bad in enumerate(choices):
+            with self.subTest(index=index):
+                for a, b in ((bad, mixed()), (mixed(), bad)):
+                    ret, _, _ = compare_inputs(request, a, b)
+                    self.assertEqual([item["decision"] for item in ret], ["review", "auto"])
+                with self.assertRaises(Problem):
+                    replay(package, map(vars, bad.units))
+                with self.assertRaises(Problem):
+                    finalize("x", rows, refs, units=map(vars, bad.units))
+
+    def test_only_the_needed_script_pins_are_required(self):
+        for name, missing in [("he",set()), ("undies",{"base.js","base-clothing.js"}),
+                              ("genitals",{"base-clothing.js"}), ("penis",{"sextoys.js"}),
+                              ("pussy",set()), ("bottom",set())]:
+            en, zh = LINE+"<<"+name+">>", OLD+"<<"+name+">>"
+            request = data(text=en, translation=zh)
+            for path in HELPERS:
+                changed = mixed(en, helpers={**HELPERS, path: "changed()"})
+                expected = "review" if PurePosixPath(path).name in missing else "auto"
+                with self.subTest(name=name, path=path):
+                    for a, b in ((changed, mixed(en)), (mixed(en), changed)):
+                        ret, _, _ = compare_inputs(request, a, b)
+                        self.assertEqual(ret[0]["decision"], expected)

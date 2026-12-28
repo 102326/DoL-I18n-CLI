@@ -116,6 +116,7 @@ class StoryHTML(HTMLParser):
         self.parts = []
         self.passages = {}
         self.untagged = set()
+        self.widgets = set()
         self.scripts = defaultdict(list)
         self.in_story = False
         self.in_script = False
@@ -128,6 +129,9 @@ class StoryHTML(HTMLParser):
             if (self.in_story and sum(k == "name" for k, _ in attrs) == 1
                     and not any(k == "tags" and v != "" for k, v in attrs)):
                 self.untagged.add(name)
+            if (self.in_story and sum(k == "name" for k, _ in attrs) == 1
+                    and [v for k, v in attrs if k == "tags"] == ["widget"]):
+                self.widgets.add(name)
             self.current = name
             self.parts = []
         elif self.current:
@@ -214,6 +218,7 @@ class Unit:
     rows: list = field(default_factory=list)
     untagged: bool = False
     script_path: str = ""
+    widget: bool = False
 
     def __post_init__(self):
         self.extra = astrals(self.body)
@@ -340,6 +345,7 @@ def extract(root, info, recorded, host_path=None, *, sampled=False):
             u.script_path = origin if origin == path else ""
             if host and kind == "passage":
                 u.untagged = name in host.untagged
+                u.widget = name in host.widgets and header == f":: {name} [widget]"
             cursor = 0
             for n in range(start, end):
                 line = lines[n]

@@ -234,6 +234,9 @@ def human(name, result):
     if lower:
         print(f"下装中文名  原样继承字段 {lower.get('field',0)} 条  "
               f"补充显示回退 {lower.get('fallback',0)} 条（改写单列，不计入原样继承）")
+        mixed = summary.get("lower_mixed", {})
+        if mixed.get("rows"):
+            print(f"其中 {mixed['rows']} 条带宏，原位保留 {mixed['calls']} 次调用")
     if summary.get("typeb_projected"):
         print("旧包坐标校正（已计入旧记录统计）", dumps(summary["typeb_projected"]))
     repeats = summary.get("exact_repeats")

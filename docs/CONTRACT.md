@@ -114,6 +114,21 @@
 
 `summary.lower_names.field` 计入 `history.retained`，`summary.lower_names.fallback` 计入 `history.replaced`。无命中时相应键可缺省。前者原样继承，后者保留旧译候选并改写显示表达式。两者都计入 `decisions.auto`。`rows.jsonl` 的 `lower_name` 标示具体路径。审核后请以构建的对账结果为准。
 
+### 下装名称与无参数宏
+
+把读取下装名也算作一次操作。上述整行叙述可以带下表中已核对的无参数调用。逐一比较读点左右两侧的宏名、大小写、次数和顺序，只在旧译读点插入固定回退。即使宏名列表相同，`<<him>> → <<his>> → 名称` 变成 `<<him>> → 名称 → <<his>>` 也要审核。这里不叠加指代省略规则。
+
+| 已核对的调用 | 保留原顺序的原因 |
+| --- | --- |
+| `he`、`his`、`him`、`person`、`nervously` | 读取当前人物或状态，并写入临时输出 `_text_output` |
+| `He` | 可能输出人物首次介绍并清除 `intro` 标记 |
+| `bottom`、`genitals`、`penis`、`pussy` | 可能消耗随机数、写入描述标记 |
+| `undies` | 先检查服装，可能修复物品索引，也可能转到随机描述 |
+
+两版都需在 `base-system/text.twee` 和编译 HTML 中核对唯一的 `Widgets Text`、`widget` 标签和已审正文摘要。输入范围内另有相关同名 Widget 定义时关闭混排规则。选样还需按调用补选 `03-JavaScript/` 下的辅助脚本。`undies` 需要 `base.js` 和 `base-clothing.js`，`genitals` 需要 `base-clothing.js`，`penis` 需要 `sextoys.js`。缺少这些证据时，相应混排留审，已有普通读点和字段单独判断。此检查无法排除第三方运行时覆盖。
+
+带参、换人、生成角色、改变穿着、未知调用或事件容器中的行继续审核。`rows.jsonl` 的 `lower_calls` 记录通过的调用序列。`summary.lower_mixed.rows` 是 `fallback` 中含宏的条数，`calls` 是调用总次数，`by_macro` 用名称和次数的数组区分 `He` 与 `he`。这些数不能再加到总数上。保留调用不保证宏内部已经汉化，需另查它读取的字段、词表和分支输出。
+
 ### 部分旧包的位置含源码首部空白
 
 旧包里的位置有时从源码起点计算，而编译后的 Passage 去掉了开头的换行，或脚本前面多了一个换行。CLI 先从旧源码与旧 HTML 的差异算出偏移，再验证原文。只有显式提供的 ModI18N 旧包精确依赖旧游戏版本、目标唯一、正文去掉首尾空白后完全相同、首部差值为 1 或 2 个 UTF-16 单位时才尝试。单独导入的词典不推断这种偏移。

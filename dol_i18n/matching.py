@@ -481,6 +481,9 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
         if any(r.get("lower_name") for r, _ in fields):
             for row, value in reads:
                 row.update(translation=value, decision="auto", issues=[], lower_name="fallback")
+                calls = lower_names.calls(row["original"])
+                if calls:
+                    row["lower_calls"] = calls
     require(len(results) == len(new.by_id), "ROW_LOST", "目标行对账失败", 3)
     return results, [r for r in old.by_id.values() if r["id"] not in used]
 
