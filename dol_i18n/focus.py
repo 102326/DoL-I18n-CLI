@@ -75,7 +75,9 @@ def _hints(rows, units):
 
 
 LATIN = re.compile(r"[A-Za-z]{2,}")
-OUTPUT = re.compile(r"\s*(?:print|[aA]|=|-)\s+.*[$_][a-zA-Z_]", re.S)
+# A named object property may be a getter even without a SugarCube sigil.
+# This is an advisory read only. Never resolve it in the translation tool.
+OUTPUT = re.compile(r"\s*(?:print|[aA]|=|-)\s+(?:.*[$_][a-zA-Z_]|[a-zA-Z]\w*(?:\.[a-zA-Z_]\w*)+\s*$)", re.S)
 SHELL = re.compile(
     rf"{COMMENT.pattern}|(?P<code><<(?P<widget>script|twinescript|compute)\b.*?>>.*?(?:<</(?P=widget)>>|\Z)"
     rf"|<script\b.*?>.*?(?:</script\s*>|\Z))|(?<!<){TAG.pattern}", re.I | re.S)

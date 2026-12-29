@@ -48,17 +48,19 @@ class TranslationAssist(unittest.TestCase):
         folder = Path(self.cli("run")["folder"])
         return list(read_lines(folder/"review.jsonl"))
 
-    def old_link(self, passage, original, bad):
+    def old_link(self, passage, original, bad, *others):
+        examples = [(passage, original, bad), *others]
         for version in (1, 2):
-            self.append(version, passage, original)
+            for title, text, _ in examples:
+                self.append(version, title, text)
         mod = self.root / "unsafe.zip"
         with zipfile.ZipFile(self.cfg.mod) as z, zipfile.ZipFile(mod, "w") as out:
             for name in z.namelist():
                 content = z.read(name)
                 if name == "i18n.json":
                     payload = json.loads(content)
-                    payload["typeB"][STORY].append(dict(pN=passage, f=original, t=bad,
-                                                        pos=2, fileName="menu.twee"))
+                    payload["typeB"][STORY].extend(dict(pN=title, f=text, t=value, pos=2, fileName="menu.twee")
+                                                   for title, text, value in examples)
                     content = json.dumps(payload).encode()
                 out.writestr(name, content)
         return self.init(mod)
@@ -231,11 +233,109 @@ class TranslationAssist(unittest.TestCase):
         self.assertEqual(item["translation"], '$box.name已<span class="blue">就绪</span>。')
         self.assertEqual(self.cli("validate", "--review", out)["validation"]["review_actions"], 1)
 
+    def test_draft_batch_is_bound_to_current_positions_and_keeps_decisions(self):
+        text = '<<He>> has a <span class="blue">$box.name</span>.'
+        rows = self.old_link("Offer", text, '有一件物品。')
+        previous = self.root / "kept.jsonl"
+        write_lines(previous, (dict(r, action="skip") for r in rows if r["name"] == "AddB"))
+        args = ["review", "--assist", "drafts", "--review", previous]
+        self.assertNotIn("requests", self.cli(*args, "--dry-run")["assist"])
+        view = self.cli(*args)["assist"]
+        self.assertEqual((view["shown"], view["carried"]), (1, 1))
+        request, = read_lines(Path(view["requests"]))
+        self.assertEqual(set(request), {"key", "text", "slots", "reference"})
+        self.assertEqual(request["text"], "⟦1⟧ has a ⟦2⟧⟦3⟧⟦4⟧.")
+        self.assertEqual(request["slots"], ["He", "span", "variable", "/span"])
+        self.assertEqual(request["reference"], "有一件物品。")
+        answer = self.root / "answers.jsonl"
+        suggestion = "⟦1⟧有一个⟦2⟧⟦3⟧⟦4⟧。"
+        record = dict(key=request["key"], draft=suggestion)
+        for rows in ([], [record, record], [dict(record, key="stale")], [dict(record, action="approve")]):
+            write_lines(answer, rows)
+            self.assertEqual(self.cli(*args, "--answers", answer, code=3)["code"], "DRAFT_INPUT")
+        write_lines(answer, [record])
+        self.assertEqual(self.cli("review", "--assist", "repair", "--answers", answer, code=2)["code"],
+                         "ASSIST_INPUT")
+        self.assertEqual(self.cli("review", "--assist", "drafts", "--answers", answer, code=3)["code"],
+                         "DRAFT_INPUT")
+        returned = self.cli(*args, "--answers", answer)["assist"]
+        self.assertEqual(returned["drafts"], {"suggested": 1})
+        self.assertEqual(returned["wording"], {"changed": 1})
+        out = Path(returned["csv"])
+        new, kept = decisions(out)
+        self.assertEqual((new["action"], new["translation"], kept["action"]), ("", "", "skip"))
+        self.assertEqual((new["suggested_action"], new["suggestion"]), ("slots", suggestion))
+        self.assertEqual(new["draft_key"], record["key"])
+        self.assertEqual(new["draft_checks"], "intro,value")
+        self.assertEqual(returned["draft_review"]["without_hints"], 0)
+        self.assertEqual(self.cli("validate", "--review", out)["validation"]["review_actions"], 1)
+        new.update(action="slots", translation=new["suggestion"])
+        write_csv(out, list(new), (r.values() for r in (new, kept)))
+        accepted = self.cli("review", "--expand-sheet", out)
+        self.assertEqual(accepted["validation"]["review_actions"], 2)
+        self.assertEqual(next(decisions(Path(accepted["labels"]["csv"])))["translation"],
+                         '<<He>>有一个<span class="blue">$box.name</span>。')
+        self.assertEqual(self.cli(*args, "--answers", answer)["assist"]["file_status"], "preserved")
+        self.assertEqual(next(decisions(out))["action"], "slots")
+
+    def test_untrusted_drafts_cannot_add_logic_or_claim_approval(self):
+        self.old_link("Owner", "The $box.name belongs to <<him>>.", "物品有主人。")
+        args = ["review", "--assist", "drafts"]
+        view = self.cli(*args)["assist"]
+        requests = Path(view["requests"])
+        key = next(read_lines(requests))["key"]
+        answer = self.root / "returns.jsonl"
+        for bad in ("⟦1⟧的。", "⟦2⟧的⟦1⟧。", "⟦1⟧⟦2⟧⟦2⟧的。", "⟦1⟧是⟦2⟧的。<<set $n to 1>>",
+                    "=⟦1⟧给⟦2⟧", "⟦1⟧.price给⟦2⟧", "⟦1⟧是⟦2⟧的。$_extra", "⟦1⟧ is ⟦2⟧.", "⟦1⟧\t给⟦2⟧", ""):
+            write_lines(answer, [dict(key=key, draft=bad)])
+            out = self.cli(*args, "--answers", answer)["assist"]
+            self.assertEqual(out["drafts"], {"rejected" if bad else "deferred": 1})
+            row, = decisions(Path(out["csv"]))
+            self.assertFalse(any(row[c] for c in ("action", "translation", "suggestion", "suggested_action")))
+        requests.write_text("edited\n", encoding="utf-8")
+        self.assertEqual(self.cli(*args, code=3)["code"], "DRAFT_EXISTS")
+
+    def test_old_widget_is_not_part_of_the_repair_prompt(self):
+        self.old_link("Meeting", "Ask <<him>> about the visitor.", "问问<<visitorName>>的事情。")
+        args = ["review", "--assist", "drafts"]
+        result = self.cli(*args)["assist"]
+        row, = decisions(Path(result["csv"]))
+        self.assertEqual(row["draft_checks"], "old_output")
+        self.assertEqual(result["draft_review"]["flags"], {"old_output": 1})
+        self.assertNotIn("visitorName", Path(result["requests"]).read_text(encoding="utf-8"))
+
+    def test_mixed_draft_order_deferral_and_rejection_are_independent(self):
+        self.old_link("GreetA", "<<He>> says hello.", "有人打招呼。",
+                      ("GreetB", "They greet <<him>>.", "他们向 打招呼。"),
+                      ("GreetC", "They greet <<him>>.", "他们问好。"))
+        args = ["review", "--assist", "drafts"]
+        all_rows = self.cli(*args)["assist"]
+        self.assertEqual(all_rows["draft_review"]["without_hints"], 2)
+        rows = list(decisions(Path(all_rows["csv"])))
+        self.assertEqual(rows[-1]["name"], "GreetA")
+        first = self.cli(*args, "--limit", 2)["assist"]
+        self.assertEqual(first["shown"], 2)
+        self.assertEqual(first["eligible"], 3)
+        keys = {r["name"]: r["draft_key"] for r in rows}
+        self.assertEqual(len(set(keys.values())), 3)
+        answers = self.root / "returns.jsonl"
+        write_lines(answers, (dict(key=keys[name], draft=text) for name, text in (
+            ("GreetC", ""), ("GreetA", "省略了编号。"), ("GreetB", "他们向⟦1⟧打招呼。"))))
+        self.assertEqual(self.cli(*args, "--limit", 2, "--answers", answers, code=3)["code"], "DRAFT_INPUT")
+        out = self.cli(*args, "--answers", answers)["assist"]
+        self.assertEqual(out["drafts"], {"suggested": 1, "deferred": 1, "rejected": 1})
+        self.assertEqual(out["wording"], {"same": 1})
+        self.assertEqual({r["name"]: r["draft_wording"] for r in decisions(Path(out["csv"]))},
+                         {"GreetA":"", "GreetB":"same", "GreetC":""})
+        self.assertEqual({r["name"]: r["suggestion"] for r in decisions(Path(out["csv"]))},
+                         {"GreetA":"", "GreetB":"他们向⟦1⟧打招呼。", "GreetC":""})
+
     def test_postfill_quality_is_advisory_and_does_not_evaluate_code(self):
         pairs = {
             "Alt": ("Open", "开门"),
             "Output": ("Buy <<a _entry>>", "购买<<a _entry>>"),
             "HintText": ("Meet <<print _value.name>>", "遇见<<print _value.name>>"),
+            "ForecastRow": ("Weather is <<print Weather.precipitation>>.", "今日天气为<<print Weather.precipitation>>。"),
             "English": ("Current mode", "当前 mode"),
             "Literal": ('<<= $flag ? "Yes" : "No">>', '<<= $flag ? "是" : "否">>'),
             "Route": (link("Read", "Hidden", 5), link("阅读", "Hidden", 5)),
@@ -248,9 +348,9 @@ class TranslationAssist(unittest.TestCase):
                           for item in table if item["name"] in pairs))
         result = self.cli("review", "--assist", "qa", "--review", old)
         qa = result["assist"]["qa"]
-        self.assertEqual(qa["checked"], 6)
+        self.assertEqual(qa["checked"], 7)
         flags = {r["name"]: r["flags"] for r in self.csv(qa["csv"])}
-        self.assertEqual(flags, {"Output":"dynamic", "HintText":"dynamic",
+        self.assertEqual(flags, {"Output":"dynamic", "HintText":"dynamic", "ForecastRow":"dynamic",
                                  "Alt":"variants", "English":"latin"})
         self.assertEqual(self.cli("validate", "--review", qa["csv"], code=2)["code"], "REVIEW_FIELDS")
         self.assertEqual(result["validation"], self.cli("validate", "--review", old)["validation"])

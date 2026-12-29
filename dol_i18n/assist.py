@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 
 from .common import dumps, hashfile, require, safe_cell, sha
+from .drafts import DRAFT_FIELDS, prioritize, stage
 from .focus import LATIN, boundaries, display_rows, select, visible
 from .labels import caption, outside_label, project, protected, title
 from .review import FIELDS, decisions, template
@@ -13,7 +14,7 @@ from .validation import PassageChecks
 
 PLAIN = re.compile(r"[A-Za-z][A-Za-z '.,:;!?-]{4,119}")
 DISPLAY = ("memory", "candidate", "write", "repair")
-MODES = ("display", "labels", "slots", *DISPLAY, "check", "logic", "script", "blocked", "qa")
+MODES = ("display", "labels", "slots", "drafts", *DISPLAY, "check", "logic", "script", "blocked", "qa")
 COLUMNS = ("queue", "display_text", "action", "translation", "suggested_action", "suggestion", "reference_text",
            "protected_text", "basis", "link_label", "candidate_errors", "source_id", "source", "examples",
            *(k for k in FIELDS if k not in ("action", "translation")))
@@ -230,16 +231,24 @@ def assist(output, run, data, args, digest):
             meta = dict(queue=buckets[uid])
         choices[meta["queue"]].append((row, meta))
     queues = {k:len(v) for k, v in choices.items()}
-    modes = DISPLAY if args.assist in ("display", "labels", "slots") else (args.assist,)
-    eligible = [(row, meta) for mode in modes for row, meta in choices[mode]
-                if (args.assist != "labels" or meta.get("link_label"))
-                and (args.assist != "slots" or meta.get("protected_text"))]
+    if args.assist == "drafts":
+        eligible, stats["draft_review"] = prioritize(choices["repair"], refs)
+    else:
+        modes = DISPLAY if args.assist in ("display", "labels", "slots") else (args.assist,)
+        eligible = [(row, meta) for mode in modes for row, meta in choices[mode]
+                    if (args.assist != "labels" or meta.get("link_label"))
+                    and (args.assist != "slots" or meta.get("protected_text"))]
     batch = eligible[:args.limit or 50]
     stats.update(queues=queues, bases=dict(bases), eligible=len(eligible),
                  shown=len(batch), carried=len(carried),
                  repair_references=sum(bool(m.get("reference_text")) for _, m in choices["repair"]),
                  protected={k:sum(bool(m["protected_text"]) for _, m in choices[k]) for k in DISPLAY})
+    fields = COLUMNS
+    if args.assist == "drafts":
+        stage(output, run, batch, args.answers, stats, checks, args.dry_run)
+        split = COLUMNS.index("protected_text") + 1
+        fields = COLUMNS[:split] + DRAFT_FIELDS + COLUMNS[split:]
     if batch and not args.dry_run:
         items = [dict(next(template(run, [row], (), ())), **meta) for row, meta in batch]
-        _save(output, run, args.assist, digest, COLUMNS, items + carried, stats)
+        _save(output, run, args.assist, digest, fields, items + carried, stats)
     return stats

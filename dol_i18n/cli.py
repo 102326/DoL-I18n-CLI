@@ -98,6 +98,8 @@ def parser():
             sub.add_argument("--assist", nargs="?", const="display", choices=MODES,
                              help="按显示内容分批。可用 --review 接续本批决定，qa 只复查已批准译文")
             sub.add_argument("--limit", type=int, help="辅助表新增行数，默认 50，不截断已确认决定")
+            sub.add_argument("--answers", type=Path, metavar="JSONL",
+                             help="用 --assist drafts 回收本批编号译稿，逐行校验，只填建议")
             sub.add_argument("--focus", action="append", type=selector, metavar="changes|PATH[:FIRST[-LAST]]",
                              help="changes 查新增、改写、移动和重复增量。可重复指定新版文件或行段取并集")
             sub.add_argument("--reuse-exact", type=Path,
@@ -186,6 +188,7 @@ def dispatch(args, event):
         require(not args.assist or not (args.expand_labels or args.pilot or args.reuse_exact or args.from_review),
                 "ASSIST_INPUT", "--assist 只接续 --review 本批决定，标题和编号请先展开")
         require(args.assist != "qa" or args.review, "ASSIST_INPUT", "qa 需要 --review 指定本批审核表")
+        require(not args.answers or args.assist == "drafts", "ASSIST_INPUT", "--answers 只配合 --assist drafts")
         require(not args.expand_labels or not (args.focus or args.reuse_exact or args.from_review),
                 "LABEL_INPUT", "--expand-sheet 请单独传入编辑过的审核 CSV")
         require(not args.from_workspace or args.from_review or args.reuse_exact, "HISTORY_INPUT",
@@ -344,6 +347,15 @@ def human(name, result):
         else:
             print("选区内待审", dumps(view["queues"]), "范围外待审", view["outside_pending"])
             print("符合筛选", view["eligible"], "本次列出", view["shown"], "沿用已有操作", view["carried"])
+            if "draft_review" in view:
+                triage = view["draft_review"]
+                print("先列出无专项提示的", triage["without_hints"], "条，再列需专项复核的", triage["flagged"],
+                      "条。提示可重叠", dumps(triage["flags"]))
+            if "requests" in view:
+                print("本地编号文案", view["requests"], "。保留原选区和审核输入，用 --answers 交回 key、draft 两列 JSONL。")
+            if "drafts" in view:
+                print("译稿检查", dumps(view["drafts"]), "建议正文与旧参考对比", dumps(view["wording"]))
+                print("same 只表示去掉编号和空白后文字一致。仍需核对位置、语义和动态输出。")
             if "csv" in view:
                 print("已保留原副本" if view["file_status"] == "preserved" else "辅助审核副本", view["csv"])
                 print("建议不生效。逐行确认 action 和 translation，label 或 slots 先用 review --expand-sheet 展开。")
