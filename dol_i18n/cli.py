@@ -24,6 +24,7 @@ COMMANDS = {
     "extract": "生成或复用按文件及段落定位的提取记录",
     "compare": "生成变更分类、旧译去向和审核表",
     "audit": "查看独立漏抓检查结果",
+    "inspect-undies": "只读核对两个内层名称槽，省略两张表时仅列旧包中的脚本线索",
     "review": "查看本批审核进度，按需从旧批次生成只读建议",
     "validate": "校验审核决定和待合并译文",
     "build": "换壳并重新读取校验，可追加 --trial 或 --probe",
@@ -56,6 +57,12 @@ def parser():
         global_options(sub, True)
         if name == "demo":
             sub.add_argument("directory", type=Path, nargs="?", default=Path("neutral-test"))
+            continue
+        if name == "inspect-undies":
+            sub.add_argument("--mod", metavar="PATH", help="旧包路径。只列文件线索时可单独使用")
+            sub.add_argument("--baseline", type=Path, metavar="RUN_DIR", help="只复查旧分析目录中的相关自动项")
+            for slot in ("under-lower", "genitals"):
+                sub.add_argument("--"+slot, metavar="PATH", help="相对 game/ 的该槽名称表 JS 路径")
             continue
         for key in KEYS:
             sub.add_argument("--"+key.replace("_", "-"), metavar=key.upper())
@@ -121,7 +128,15 @@ def dispatch(args, event):
                 and not args.prepared and not args.captures, "RUNTIME_PROJECT",
                 "运行时及清单校验需项目输入")
         return describe(args.package, Path(args.mod) if args.mod else None)[0]
+    if name == "inspect-undies" and args.baseline:
+        from .undies import baseline
+        require(not any((args.config, args.mod, args.under_lower, args.genitals)), "BASELINE_OPTIONS",
+                "--baseline 只读取指定的旧批次目录，请勿混用项目、旧包或名称表参数")
+        return baseline(args.baseline)
     cfg = project(args)
+    if name == "inspect-undies":
+        from .undies import inspect
+        return inspect(cfg, args.under_lower, args.genitals, event)
     if name == "sample":
         path = Path(args.config or "dol-i18n.json").resolve()
         require(path.is_file() or path.suffix.lower() == ".json",
@@ -214,6 +229,10 @@ def dispatch(args, event):
 
 def human(name, result):
     print(f"dol-i18n {__version__}  ·  {name}")
+    if name == "inspect-undies":
+        from .undies import describe
+        print(describe(result))
+        return
     if "summary" not in result:
         print(dumps(result, True))
         return

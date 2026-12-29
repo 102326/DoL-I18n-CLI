@@ -6,13 +6,16 @@ from pathlib import PurePosixPath
 import re
 
 from . import pronouns
+from .audit import JS_PART, mask_script
 from .common import require, sha
-from .macros import MacroContext
+from .macros import MACRO, MacroContext
 from .sources import astrals, codepoint, offset16
 
 # Exact compiler bodies from 0.5.12.11 and 0.5.12.13. Recheck the constructor,
 # initialization, trimming and the name table before pinning another build.
 TABLE = "clothing-lower.js"
+WIDGET_PATH = "base-system/text.twee"
+CLOTHING = re.compile(r"(?:.*[/\\])?clothing-[^/\\]+\.js")
 PINS = {
     "base-clothing/clothing-lower.js": {"80c247d52c3920e5cb774452a506cc924dafa11f1f91d1520a362e95039e8efc"},
     "base-clothing/ClothesItem.js": {"dba0bd5b4118ca8b9df82ecbbe582f5ef1c15ea95e58c44a6265d6a1677eda28"},
@@ -32,6 +35,8 @@ _ORDERED = _OUTPUT | _RANDOM_DESCRIPTION | {"He", "undies"}
 _INDIRECT = {"capitalise", "beasttype", "bottomsensitivity", "genitalsensitivity",
              "genitalstate", "penissize", "outfitChecks"}
 _DEFINITION = re.compile(r"""<<widget\s+["']?(?:""" + "|".join(sorted(_ORDERED | _INDIRECT)) + r")\b")
+_JS_OVERRIDE = re.compile(
+    r"""\bMacro\s*\.\s*(?:add|delete)\s*\(\s*["'](?P<name>\w+)["']\s*[,)]|""" + JS_PART.pattern, re.M)
 _CALL = re.compile(r"<<([a-zA-Z][a-zA-Z0-9_]*)>>")
 HELPERS = {
     "03-JavaScript/base.js": "5eda8d67937a2a6d743a71fdd01f3e550bab0edcb232bf2f27471744b3a79556",
@@ -46,14 +51,42 @@ _NEEDED_BY = {
 
 NAME = "$worn.lower.name"
 LOCAL = "$worn.lower.cn_name_cap"
+# Generic validation must not move a read across a call even if the translator
+# kept the English variable. Macro arguments are checked inside their own slot.
+_OPERATION = re.compile(MACRO.pattern +
+                        r"|\$worn\.(?:lower|under_lower|genitals)\.(?:name|cn_name_cap|name_cap)(?!\w)", re.ASCII)
 # SugarCube's escaped print. No expression or identifier comes from the translator.
 FALLBACK = ('<<- (typeof $worn.lower.cn_name_cap === "string" && '
             '$worn.lower.cn_name_cap) || $worn.lower.name>>')
 _NAME = re.compile(r'name_cap: "[^"\\\r\n]+",')
 _LINE = re.compile(r'^[ \t]*(' + _NAME.pattern + r')[ \t]*$', re.M)
+_PROPERTY = re.compile(
+    r"""(?:(?:^|(?<=[{,]))[ \t]*(?P<key>name|name_cap|"name"|"name_cap"|'name'|'name_cap')\s*:\s*)?"""
+    + "(?:" + JS_PART.pattern + ")", re.M)
 _APPEND = re.compile(r'[ \t]*cn_name_cap:[ \t]*"([A-Za-z0-9\u3400-\u9fff]{1,64})",')
 _EN = re.compile(r"""[a-zA-Z0-9 \t.,!?"'“”‘’…—–()-]*""")
 _ZH = re.compile(r"""[\u3400-\u9fff0-9 \t，。！？、：；“”‘’「」『』…—（）·～.,!?"()-]*""")
+
+
+def dependencies(call):
+    """The already reviewed outer display dependencies, never inner providers."""
+    return {WIDGET_PATH, *PINS, *(p for p, names in _NEEDED_BY.items() if call in names)}
+
+
+def key_positions(body):
+    """Protect both the JS property name and its string value, even on split spans."""
+    extra = astrals(body)
+    positions = set()
+    for m in _PROPERTY.finditer(mask_script(body)):
+        if m["key"] and m["quote"]:
+            positions.update((offset16(extra, m.start("key")), offset16(extra, m.start("quote"))))
+    return positions
+
+
+def field_positions(body):
+    """Complete name_cap lines outside comments and quoted strings, by UTF-16 offset."""
+    keys, extra = key_positions(body), astrals(body)
+    return {pos: m[1] for m in _LINE.finditer(body) if (pos := offset16(extra, m.start(1))) in keys}
 
 
 def addition(original, value):
@@ -66,6 +99,18 @@ def addition(original, value):
 
 def calls(text):
     return _CALL.findall(text)
+
+
+def read_order(text):
+    """Record the number of preceding macros, including identical calls."""
+    ordinal = 0
+    reads = []
+    for token in _OPERATION.finditer(text):
+        if token[1] is not None:
+            ordinal += 1
+        else:
+            reads.append((ordinal, token[0]))
+    return reads
 
 
 def guarded(original, translated):
@@ -119,10 +164,13 @@ class Context:
         self.supported = set()
         definitions = []
         shadowed = False
+        overrides = set()
         scripts = defaultdict(list)
         for unit in units:
             if unit["kind"] == "js":
                 scripts[unit["name"]].append(unit)
+                if "Macro" in unit["body"]:
+                    overrides.update(m["name"] for m in _JS_OVERRIDE.finditer(unit["body"]) if m["name"])
                 continue
             if unit["kind"] != "passage":
                 continue
@@ -135,17 +183,17 @@ class Context:
                 self.passages[unit["name"]] = unit["body"]
         if not all(_pinned(scripts, path, hashes) for path, hashes in PINS.items()):
             return
-        body = scripts[TABLE][0]["body"]
-        extra = astrals(body)
-        self.fields = {offset16(extra, m.start(1)): m[1] for m in _LINE.finditer(body)}
+        self.fields = field_positions(scripts[TABLE][0]["body"])
         # Missing widget evidence must not disable plain reads or the name table.
         if shadowed or len(definitions) != 1:
             return
         widget, = definitions
-        if (widget.get("path") != "base-system/text.twee" or not widget.get("widget")
+        if (widget.get("path") != WIDGET_PATH or not widget.get("widget")
                 or not pronouns.reviewed_units(definitions)):
             return
-        self.supported = _ORDERED.copy()
+        self.supported = _ORDERED - overrides
+        if "outfitChecks" in overrides:
+            self.supported.discard("undies")
         for path, required in _NEEDED_BY.items():
             if not _pinned(scripts, path, {HELPERS[path]}):
                 self.supported.difference_update(required)

@@ -5,8 +5,9 @@ import re
 from collections import Counter
 from html.parser import HTMLParser
 
-from . import pronouns
+from . import lower_names, pronouns
 from .audit import VISIBLE, JS_PART
+from .common import utf16
 from .macros import Frame, LINK, MACRO, MacroContext, display_spans, link_label, literal_at
 from .sources import astrals, codepoint
 
@@ -100,6 +101,18 @@ def _script(s):
     return JS_PART.sub(lambda m: m["quote"]*2 if m["quote"] else m.group(), s)
 
 
+def check_script(name, pos, original, value, keys=None):
+    errors = check(original, value, "js")
+    if errors or not lower_names.CLOTHING.fullmatch(name):
+        return errors
+    if keys is None or pos < 0:  # A detached package can only see complete properties.
+        keys, pos = lower_names.key_positions(original), 0
+    for a, b in zip(JS_PART.finditer(original), JS_PART.finditer(value)):
+        if a["quote"] and a[0] != b[0] and pos + utf16(original[:a.start()]) in keys:
+            return ["clothing_key"]
+    return []
+
+
 def check_span(macros, start, original, value, *, reviewed=False):
     """The same occurrence proof is required during analysis, review and replay."""
     end = start + len(original)
@@ -115,16 +128,22 @@ def check_span(macros, start, original, value, *, reviewed=False):
 class PassageChecks:
     """One index per passage. Never trust a CSV or package to declare its own context."""
 
-    def __init__(self, bodies, *, reviewed=()):
+    def __init__(self, bodies, *, reviewed=(), keys=None):
         self.bodies = dict(bodies)
         self.indices = {}
         self.reviewed = frozenset(reviewed)
+        self.keys = keys or {}
 
     @classmethod
     def from_units(cls, units):
-        passages = [u for u in units if u["kind"] == "passage"]
+        passages, keys = [], {}
+        for u in units:
+            if u["kind"] == "passage":
+                passages.append(u)
+            elif u["kind"] == "js" and lower_names.CLOTHING.fullmatch(u["name"]):
+                keys.setdefault(u["name"], set()).update(lower_names.key_positions(u["body"]))
         eligible = pronouns.reviewed_units(passages)
-        return cls(((u["name"], u["body"]) for u in passages),
+        return cls(((u["name"], u["body"]) for u in passages), keys=keys,
                    reviewed=(u["name"] for u in passages
                              if eligible and u.get("host") in pronouns.COMPILED))
 
@@ -133,6 +152,8 @@ class PassageChecks:
 
     def inspect(self, row, value, *, allow_pronouns=True):
         name = row["name"]
+        if row["kind"] == "js":
+            return check_script(name, row["pos"], row["original"], value, self.keys.get(name)), None
         if row["kind"] == "passage" and row["pos"] >= 0 and name in self.bodies:
             if name not in self.indices:
                 body = self.bodies[name]
@@ -163,6 +184,9 @@ def check(original, translation, kind="passage", *, frame=Frame()):
     if left or right:
         original = left + original + right
         translation = left + translation + right
+    if (kind == "passage" and "variable" not in errors and ("$worn." in original or "$worn." in translation)
+            and lower_names.read_order(original) != lower_names.read_order(translation)):
+        errors.append("worn_order")
     same_macros = (_fragment(original, translation, frame.literals) if frame.literals is not None
                    else _macros(original, frame) == _macros(translation, frame))
     if not same_macros:

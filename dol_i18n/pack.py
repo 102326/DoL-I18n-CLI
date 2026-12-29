@@ -15,7 +15,7 @@ from .dictionary import game_dep, inspect_mod, typeb
 from .macros import Frame, MacroContext
 from .review import finalize
 from .sources import astrals, codepoint
-from .validation import check, check_span
+from .validation import check, check_script, check_span
 
 PROBE = "dol-i18n-p0-probe.js"
 
@@ -75,6 +75,7 @@ def replay(payload, units=None):
         entries.sort(key=lambda x: x["pos"])
         body = None
         macros = None
+        keys = None
         extra = []
         if units is not None:
             require(len(lookup[key]) == 1, "TARGET_COUNT", f"目标缺失或重复: {key}", 4)
@@ -83,6 +84,8 @@ def replay(payload, units=None):
             extra = astrals(body)
             if key[0] == "passage":
                 macros = MacroContext(body, key[1])
+            elif key[0] == "js" and lower_names.CLOTHING.fullmatch(key[1]):
+                keys = lower_names.key_positions(body)
             require(u["host"] not in ("missing", "different"), "HOST_DRIFT",
                     f"宿主与源码无法精确对齐: {key}", 4)
         cursor, end, fragments, signature = 0, 0, [], []
@@ -101,6 +104,8 @@ def replay(payload, units=None):
             if macros:
                 errors, _ = check_span(macros, start, original, item["t"],
                                        reviewed=reviewed and u["host"] in pronouns.COMPILED)
+            elif key[0] == "js":
+                errors = check_script(key[1], pos, original, item["t"], keys)
             else:
                 errors = check(original, item["t"], key[0])
             if errors:

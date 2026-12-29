@@ -37,6 +37,12 @@ try {
     $doctor = Invoke-NeutralCli doctor -c $config
     if ($doctor.refs -ne 50) { throw 'Old dictionary mismatch' }
     $analysis = Invoke-NeutralCli run -c $config
+    $baseline = Invoke-NeutralCli inspect-undies --baseline $analysis.folder
+    $tables = Invoke-NeutralCli inspect-undies --mod "$work\old.mod.zip"
+    if ($baseline.previous_auto -ne 44 -or $baseline.flagged -ne 0 -or
+        $tables.mode -ne 'table_hints' -or $tables.automatic -or $tables.tables.Count -ne 0) {
+        throw 'Read-only clothing check changed the neutral baseline'
+    }
     $rows = Import-Csv -LiteralPath $analysis.pilot_file -Encoding UTF8
     $chosen = $rows | Where-Object { $_.name -eq 'MoveA' }
     if ($chosen.candidates -ne ([string][char]0x5931 + [char]0x7269 + [char]0x62db + [char]0x9886)) {

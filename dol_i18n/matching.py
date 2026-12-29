@@ -385,9 +385,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
     reviewed = trusted_version and has_old and all(
         pronouns.reviewed((u.name, u.body, u.host) for u in corpus.units if u.kind == "passage")
         for corpus in (before, after))
-    checks = PassageChecks(((u.name, u.body) for u in after.units if u.kind == "passage"),
-                           reviewed=(u.name for u in after.units if reviewed and u.kind == "passage"
-                                     and u.host in pronouns.COMPILED))
+    checks = PassageChecks.from_units(map(vars, after.units))
     results = []
     independent = {}
     for row in new.by_id.values():

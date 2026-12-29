@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from dol_i18n.common import OUTPUT, STORY, Problem, sha, utf16
+from dol_i18n.common import OUTPUT, STORY, Problem, sha, utf16, write_lines
 from dol_i18n.dictionary import from_mod
 from dol_i18n.matching import account, compare
 from dol_i18n.pack import compile_payload, replay
@@ -67,8 +67,69 @@ def compare_inputs(package=None, old=None, new=None, source="mod", trusted=True)
     return result, refs, list(map(vars, new.units))
 
 
+def refused(test, request, row, rows, refs, units, *, standalone=True):
+    """A rejected candidate must also fail manual approval and direct ZIP replay."""
+    test.assertEqual(row["decision"], "review")
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "review.jsonl"
+        for action, value in [("accept", ""), ("approve", row["candidates"][0])]:
+            write_lines(path, [dict(run="x", id=row["id"], action=action, translation=value)])
+            with test.assertRaises(Problem) as error:
+                finalize("x", deepcopy(rows), refs, path, units=iter(units))
+            test.assertEqual(error.exception.code, "TRANSLATION_INVALID")
+    for context in (units, None) if standalone else (units,):
+        with test.assertRaises(Problem) as error:
+            replay(request, context)
+        test.assertEqual(error.exception.code, "UNSAFE_TEXT")
+
+
 @patch("dol_i18n.lower_names.PINS", PINS)
 class LowerNames(unittest.TestCase):
+    def test_clothing_keys_cannot_be_replaced_as_ordinary_js_labels(self):
+        for label in ('name_cap: "Other",', 'name_cap: "蓝裤子",'):
+            request = data(label=label)
+            request["typeB"][STORY] = []
+            rows, refs, units = compare_inputs(request)
+            with self.subTest(label=label):
+                refused(self, request, rows[1], rows, refs, units)
+                self.assertIn("clothing_key", rows[1]["issues"])
+
+    def test_key_protection_uses_the_script_even_for_substrings(self):
+        for key in ("name", "name_cap"):
+            prefix = '// 📦\nconst box = { '+key+':\n  '
+            value = '"Blue pants"'
+            script = prefix+value+' };'
+            def source():
+                c = inventory()
+                path = "base-clothing/clothing-sample.js"
+                u = Unit(path, "js", "clothing-sample.js", "", 1, script, script, "exact")
+                u.script_path = path
+                c.add(u)
+                return c
+            request = {"typeB": {STORY: [], OUTPUT: [dict(fileName="clothing-sample.js",
+                       f=value, t='"改名"', js=True, pos=utf16(prefix))]}}
+            rows, refs, units = compare_inputs(request, source(), source())
+            with self.subTest(key=key):
+                refused(self, request, rows[-1], rows, refs, units, standalone=False)
+                self.assertIn("clothing_key", rows[-1]["issues"])
+
+    def test_key_protection_is_scoped_and_ignores_commented_providers(self):
+        from dol_i18n.lower_names import field_positions
+        from dol_i18n.validation import check_script
+        prefix = "/*\n"+NAME+"\n*/\nconst sample = \x60\n"+NAME+"\n\x60;\n"+PREFIX
+        self.assertEqual(field_positions(prefix+NAME), {utf16(prefix): NAME})
+        for text, value in [
+            ('"name_cap": "Blue",', '"other": "Blue",'),
+            ("name: /* key */ 'Blue',", "name: /* key */ 'Red',"),
+            ('name_cap: "Blue", desc: "Box"', 'name_cap: "Red", desc: "盒子"'),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(check_script("clothing-demo.js", 0, text, value), ["clothing_key"])
+                self.assertEqual(check_script("colours.js", 0, text, value), [])
+        self.assertEqual(check_script("clothing-demo.js", 0, NAME+'desc: "Box"', NAME+'desc: "盒子"'), [])
+        for prefix in ("const choice = flag ? obj.name : ", "const choice = flag ? name_cap : "):
+            self.assertEqual(check_script("clothing-demo.js", 0, prefix+'"Blue"', prefix+'"蓝色"'), [])
+
     def test_field_is_verbatim_but_fallback_is_an_adaptation(self):
         rows, refs, units = compare_inputs()
         reader, provider = rows
@@ -232,6 +293,91 @@ def mixed(text=MIXED, *, widget=True, body=WIDGETS, helpers=HELPERS, **opts):
 @patch("dol_i18n.pronouns.WIDGET_SHA256", sha(WIDGETS))
 @patch("dol_i18n.lower_names.HELPERS", {path: sha(s) for path, s in HELPERS.items()})
 class MixedLowerNames(unittest.TestCase):
+    def test_literal_js_overrides_only_disable_the_affected_call(self):
+        for script, disabled in [('Macro.add("undies", custom);', True), ("Macro.delete('outfitChecks')", True),
+                                 ('// Macro.add("undies", custom);', False),
+                                 ("const str = 'Macro.add(\"undies\", custom)';", False),
+                                 ('Macro.add("other", custom);', False)]:
+            for call in ("", "<<he>>", "<<undies>>"):
+                text, old = LINE+call, OLD+call
+                package = data(text=text, translation=old)
+                changed = mixed(text)
+                changed.add(Unit("extra.js", "js", "extra.js", "", 1, script, script, "exact"))
+                blocked = disabled and call == "<<undies>>"
+                with self.subTest(call=call, script=script):
+                    for before, after in [(changed, mixed(text)), (mixed(text), changed)]:
+                        rows, _, _ = compare_inputs(package, before, after)
+                        self.assertEqual(rows[0]["decision"], "review" if blocked else "auto")
+                        self.assertEqual(rows[1]["lower_name"], "field")
+                    if blocked:
+                        rows, refs, _ = compare_inputs(package, mixed(text), mixed(text))
+                        with self.assertRaises(Problem):
+                            replay(compile_payload(package, rows, refs), map(vars, changed.units))
+                        with self.assertRaises(Problem):
+                            finalize("x", rows, refs, units=map(vars, changed.units))
+
+    def test_neither_inner_provider_nor_assignment_borrows_the_outer_proof(self):
+        text, old = LINE+" <<undies>>", OLD+" <<undies>>"
+        for slot, other in [("under_lower", "genitals"), ("genitals", "under_lower")]:
+            read = f"<<set _text_output to $worn.{slot}.name>>"
+            prefix = '<<widget "undies">>\n<<outfitChecks>>\n'
+            body = prefix+read+"\n<<print _text_output>>\n<</widget>>"
+            local = f"$worn.{slot}.cn_name_cap"
+            guard = f'(typeof {local} === "string" && {local}) || $worn.{slot}.name'
+            def source():
+                c = mixed(text, body=body)
+                for name in (slot, other):
+                    file = f"clothing-{name}.js"
+                    path = "base-clothing/"+file
+                    u = Unit(path, "js", file, "", 1, SCRIPT, SCRIPT, "exact")
+                    u.script_path = path
+                    c.add(u)
+                return c
+            for value in [f"<<set _text_output to {local}>>",
+                          f"<<set _text_output to $worn.{other}.cn_name_cap>>",
+                          f"<<set _text_output to {guard}>>", f"<<- {guard}>>",
+                          f"<<set _other to {local}>>"]:
+                request = data(text=text, translation=old)
+                inner = dict(pN="Widgets Text", f=read, t=value, pos=utf16(prefix))
+                request["typeB"][STORY].append(inner)
+                for name in (other, slot):
+                    request["typeB"][OUTPUT].append(dict(request["typeB"][OUTPUT][0],
+                                                         fileName=f"clothing-{name}.js"))
+                with self.subTest(slot=slot, value=value), patch("dol_i18n.pronouns.WIDGET_SHA256", sha(body)):
+                    rows, refs, units = compare_inputs(request, source(), source())
+                    self.assertEqual([r["lower_name"] for r in rows if r["decision"] == "auto"],
+                                     ["fallback", "field"])
+                    self.assertEqual(finalize("x", rows, refs, units=units)[1]["pending"], 3)
+                    payload = compile_payload(request, rows, refs)
+                    self.assertEqual(len(replay(payload, units)), 2)
+                    for row in (r for r in rows if r["decision"] == "review"):
+                        ref, = [r for r in refs if r["id"] in row["refs"]]
+                        injected = deepcopy(payload)
+                        injected["typeB"][ref["group"]].append(ref["raw"])
+                        refused(self, injected, row, rows, refs, units)
+                        forged = [dict(r, decision="auto", lower_name="field" if r["kind"] == "js" else "fallback",
+                                       translation=r["candidates"][0]) if r is row else r for r in rows]
+                        with self.assertRaises(Problem) as error:
+                            finalize("x", forged, refs, units=units)
+                        self.assertEqual(error.exception.code, "TRANSLATION_INVALID")
+
+    def test_unchanged_variable_counts_do_not_allow_reordered_reads(self):
+        a, b = "$worn.under_lower.name", "$worn.genitals.name"
+        for text, value in [
+            (LINE+" <<undies>>", "<<undies>>拍掉$worn.lower.name上的灰。"),
+            (f"Check {a} and {b}.", f"检查{b}和{a}。"),
+            (f"<<undies>>Read {a}.<<undies>>", f"<<undies>><<undies>>读{a}。"),
+            (f"Read {b}. <<test 1>>", f"<<test 1>>读{b}。"),
+        ]:
+            request = data(text=text, translation=value)
+            with self.subTest(text=text):
+                rows, refs, units = compare_inputs(request, mixed(text), mixed(text))
+                refused(self, request, rows[0], rows, refs, units)
+                self.assertIn("worn_order", rows[0]["issues"])
+                self.assertEqual(rows[1]["lower_name"], "field")
+        self.assertEqual(check(f"Read {a} <<undies>> {b}.", f"读{a}<<undies>>{b}。"), [])
+        self.assertEqual(check("Check $x and $y.", "检查$y和$x。"), [])
+
     def test_outer_call_does_not_authorize_an_inner_slot_or_its_assignment(self):
         # Tiny synthetic widgets. Only the outer garment has a proven provider.
         text, old = LINE+" <<undies>>", OLD+" <<undies>>"
