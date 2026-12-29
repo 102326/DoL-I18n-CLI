@@ -19,7 +19,7 @@
 
 只做源码对账可先到这里。若材料齐备，参照 [Windows 小样本步骤](docs/WINDOWS.md) 直接用带选样参数的 `prepare` 开始。局部项目只能生成试验包，构建需要新版编译 HTML 核对目标。已有范围保存在配置里，抽样审核表仅用于处理选中范围内的部分待审行。
 
-复查下装名称或 `undies` 宏时，见 [Windows 分槽检查](docs/WINDOWS.md#分槽检查)。`inspect-undies` 可以只读旧批次，也可以只核对两版中指定的名称表和相关脚本。它不批准译文、不写入批次、不启动游戏。
+已有分析目录时可以跳过首次接入。`inspect-undies --baseline` 列出[混排行复测清单](docs/WINDOWS.md#分槽检查)。同一组输入已有两份分析时，用 [compare-runs](docs/WINDOWS.md#对照两份已有分析) 逐条核对自动处理的增减和改写。两个命令只读指定批次，无需原包、源码或浏览器。
 
 ## 已有完整输入时的其他用法
 
@@ -39,7 +39,7 @@
 .\dol-i18n.cmd verify --prepared --captures "$HOME\Downloads"
 ```
 
-下载目录不同请替换路径。文件重命名或同批次重复试验时，用 `--pair '首次.json' '刷新后.json'` 替代 `--captures`。没有可安全继承的译文时不会生成空包。按提示检查版本或填写抽样审核表，再运行 `.\dol-i18n.cmd prepare --pilot`。试验包可能只覆盖部分词条。详细步骤见 [Windows 指南](docs/WINDOWS.md)。
+下载目录不同请替换路径。文件重命名或同批次重复试验时，用 `--pair '首次.json' '刷新后.json'` 替代 `--captures`。`verify --prepared` 核对两个 ZIP 及清单，加入冷热观测后另存联合结论。界面交互与回退仍需人工记录。试验包可能只覆盖部分词条。详细步骤见 [Windows 指南](docs/WINDOWS.md)。
 
 ## 从中性样例开始
 

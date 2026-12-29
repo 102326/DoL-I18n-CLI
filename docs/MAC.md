@@ -25,11 +25,13 @@ git log --oneline --left-right origin/dev...HEAD
 python3 --version
 python3 -B -m unittest discover -s tests -p 'test_lower_names.py' -v
 python3 -B -m unittest discover -s tests -p 'test_undies.py' -v
+python3 -B -m unittest discover -s tests -p 'test_regression.py' -v
+python3 -B -m unittest discover -s tests -p 'test_verification.py' -v
 python3 -B -m unittest discover -s tests -p 'test_sampling.py' -k sample_symlink_rejected -v
 node tests/undies.cjs
 ```
 
-当前前两组各有 22 和 16 项。符号链接测试会尝试创建临时链接，CLI 应以 `LINK_INPUT` 拒绝链接输入。无法创建链接时记录跳过原因。完整回归用 `python3 -B -m unittest discover -s tests -v`。JS 模拟已包含在第二组，单独执行可读到组合数。
+前两组检查服装名称及内层槽位。后两组检查同一输入的规则变化、试装包与诊断观测。符号链接测试会尝试创建临时链接，CLI 应以 `LINK_INPUT` 拒绝链接输入。无法创建链接时记录跳过原因。完整回归用 `python3 -B -m unittest discover -s tests -v`。JS 模拟已包含在第二组，单独执行可读到组合数。
 
 ## 本轮结果与剩余边界
 
@@ -39,8 +41,12 @@ node tests/undies.cjs
 2. [候选、审核与回放](../tests/test_lower_names.py)分别检查独立外层字段、无授权内层表、跨槽写入、提前打印、漏掉提供者、宏移位和截断词条。未许可的内层写入不能用 `accept`、`approve` 或伪造外层角色通过。直接塞回包的完整违规赋值在项目回放报 `UNSAFE_TEXT`。摘要替身只存在于中性测试。
 3. [只读诊断](../tests/test_undies.py)核对两版路径、唯一宿主、UTF-16 坐标、重复属性、重叠位置、先行检查、互斥分支和额外读取。单独核对旧批次时，若使用的基线文件被修改会报 `BAD_CACHE`。分槽检查不生成输出包。
 
-在 Python 3.9.6 和 Node 26 上全套 143 项通过，包含符号链接检查。另跑 `python3 -B tools/check_shuffles.py --rounds 1000`，50,000 次逐条对账零错配。
+在 Python 3.9.6 和 Node 26 上全套 167 项通过，包含符号链接检查。另跑 `python3 -B tools/check_shuffles.py --rounds 1000`，50,000 次逐条对账零错配。
 
 **旧版差异复现。** 在临时目录取 `2cd1d21` 的工具，用两组中性项目分别生成旧批次。每组有三个旧自动项。第一组改写 `name_cap`、把 `undies` 移过名称读取、翻译普通描述。第二组只替换槽位子串、只替换拼接名称里的后半个字面量、翻译普通描述。先对旧批次运行 `inspect-undies --baseline`，再用当前规则重跑同一输入。每组前两项转审核，普通描述保留。两组中预测和实际转审核的目标 ID 均一致。
 
-**下一步在个人 Windows 上进行。** 按[分槽检查](WINDOWS.md#分槽检查)检查原批次影响和两个名称表的来源，核对真实执行顺序、索引修复、缺失回退及英文残留。两槽的字段和赋值继续待审。不能把候选数或模拟结果计为实际收益。
+**只用已有分析对账。** 对上述两组批次运行 `compare-runs`，每组各记录两条 `retained → unresolved` 和一条 `retained → retained`。另用 20,000 条中性记录模拟倒序及一进一出。两侧自动总数均为 10,000，旧记录和目标行分别检出新增 1、退出 1、保持不变 9,999。独立乱序、重新编号、两个 `Open` 互换、位置和译文变化、同一目标来自两份字典等反例见 [test_regression.py](../tests/test_regression.py)。
+
+**接续旧试装。** 用 `fa2b333` 生成 44 条中性试装和 28 条自定义版本的局部试装。新工具按原批次核验普通包及诊断副本。默认复用和显式 `--no-cache` 均通过，每个工作目录原有的 29 个文件摘要均未改变。再测普通包丢失、替换副本、试装版本漂移、下载中断、时间重叠、缓存倒序和选包来源变化。两个单次核对通过时仍可留下整组失败记录，见 [test_verification.py](../tests/test_verification.py)。
+
+**下一步在个人 Windows 上进行。** 按[分槽检查](WINDOWS.md#分槽检查)从 `mixed.cases` 选择可复现的行，核对原批次影响、两个名称表的来源、真实执行顺序、索引修复、缺失回退及英文残留。两槽的字段和赋值继续待审。不能把候选数或模拟结果计为实际收益。

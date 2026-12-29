@@ -141,6 +141,8 @@
 
 七个依赖是 [lower_names.py](../dol_i18n/lower_names.py) 的四个 `PINS` 脚本、`base-system/text.twee`、`03-JavaScript/base.js` 和 `03-JavaScript/base-clothing.js`。两表都指定时每版只选九个源码文件，另读版本标记。若用 ZIP，会读取成员目录。旧包及编译 HTML 是单份容器，仍需读取。不会引入外部词典或扩大现有选样。输入变化后需要重跑。
 
+`--baseline` 的 `mixed.cases` 只列旧批次自动改写的含宏回退行。保留每个目标 ID、行号、UTF-16 位置、区分大小写的调用序列、读取前调用次数和本轮复查标记。原分母含被标记的行，`undies_rows` 统计涉及该宏的行数，`undies_calls` 统计总调用次数。`undies_without_other_macros` 只统计没有其他裸调用的行，同一宏可以重复出现。是否输出英文需运行时另测。清单与旧摘要计数或调用序列不符时返回 `BASELINE_MIXED`。
+
 报告中 `input_id` 关联选中输入和显式槽位映射，`versions`、`mod_version` 和 `dependency_matches` 记录版本情况。每槽分别查看以下字段。
 
 | 字段 | 解释 |
@@ -192,6 +194,15 @@
 
 `verify --package FILE --standalone` 只检查结构。项目模式会回放每个输出目标，并在存在原包时核对所有非白名单成员的解压内容。包旁的 build.json 还会绑定批次和完整 ZIP 散列。若显示 untracked，则缺少该项证据。常规包只改 boot 版本、GameVersion 和完整 i18n.json。探针包另在 earlyload 的首位添加独立脚本。旧包自定义的 TypeB 根字段在合并时保留，但未知扩展行为、原壳依赖与派生资源仍需实际验证。
 
+## 同一输入的规则回归
+
+`compare-runs BEFORE AFTER [--limit N]` 只读两份分析目录，检查批次清单及 `summary.json`、`rows.jsonl`、`refs.jsonl` 和 `ledger.jsonl` 的摘要。它不会解析项目配置、访问原始输入、重跑提取或改写审核。除工具版本、规则名与规则指纹外，所有输入状态必须一致。文件名、输入散列、版本或选样范围不同则报 `RUN_INPUTS`。
+
+- `targets` 按路径、类型、名称、行、源码位置、原文和上下文重新计算目标 ID。增加或移除的目标单列。`references` 按来源、组和原输入索引配对，核实键、文件、原文与旧译等字段。`ref-N` 只用于单个批次内关联去向，JSONL 行序不参与配对。来源分项见 `references.by_source`。
+- `before_auto`、`after_auto` 给出两侧计数。目标按 `auto`，旧记录按 `retained` 加 `replaced`。`lost`、`gained` 分列退出与新增。两侧都自动的数量是 `unchanged_auto + changed`。加 `lost` 得到旧自动数，加 `gained` 得到新自动数。`added`、`removed` 与进出自动可能重叠。
+- `transitions` 列出所有状态转移。`changes` 分列仍自动但译文、编译位置、下装角色、宿主正文摘要或旧记录目标改变的情况，同一项可命中多种原因。`old_anchor` 表示对应的旧目标 ID 改变，`old_position` 表示旧记录校正后的定位改变。`examples` 每类默认最多 10 个 ID，`--limit 0` 仅看统计。报告不含原文、译文和路径。成功表示对账完成，是否接受差异仍需看变化项。
+- `RUN_RECORDS`、`RUN_COUNTS`、`RUN_REFERENCES` 分别表示记录关联、摘要计数或跨批旧记录不能对齐。此时保留原目录，先找完整副本。此命令只比较初次分析结果，不能衡量手填审核、成包覆盖率或游戏效果。
+
 ## 同批进度与跨批建议
 
 - `review` 显示当前分析初始状态、分组预览与审核路径。已编辑抽样表后用 `review --pilot`，使用其他表则用 `review --review PATH`。只复算进度，不改文件里的审核决定。正式准备时需再次指定同一份表。
@@ -203,7 +214,9 @@
 
 `prepare` 在首次分析成功后写入项目配置，执行与 `build --trial --probe` 相同的审核和打包规则，同时在试验目录生成 `next.txt` 和 `spot-check.csv`。无可用译文、版本缺失或不支持的早期加载阶段均不能产生可验收的试验包。明确提供 `--pilot` 使用当前批次的抽样审核副本，与 `--review` 互斥。
 
-每次正式准备会先将输出根目录的 `prepared.json` 标为未完成。仅在两个包及清单全部写完后更新为就绪。`verify --prepared` 从当前批次和构建编号定位诊断副本，核对清单与 ZIP 散列。已有副本可继续用 `verify --package` 明确指定。`--pair COLD HOT` 等价于两次 `--runtime` 再加 `--check-cache`。`--captures DIR` 只查当前目录以词典散列前 12 位为前缀的原名下载，恰好两份时按文件名时间戳排序，再核对文件中的完整散列、时间和启动顺序。缓存核对需要确切游戏版本、恰好两份观测及一致的加载环境。仅做本地回放不证明运行时加载。
+每次正式准备会先将输出根目录的 `prepared.json` 标为未完成。仅在两个包及清单全部写完后更新为就绪。`verify --prepared` 先核对输入、规则和试装版本，再按批次和构建编号定位两个 ZIP。它按探针标记区分角色，检查散列、版本、词典、依赖、条数和壳成员，回放共用字典并核对诊断脚本。只剩一份副本时用 `verify --package` 明确指定。核验已准备的包不会切换 `current.json` 或覆盖审核表。输入变化返回 `STALE_PREPARED`。原批次分析缺失时可显式加 `--no-cache` 在内存重算，仍要满足同批次要求。
+
+`--pair COLD HOT` 等价于两次 `--runtime` 再加 `--check-cache`。`--captures DIR` 只查当前目录以词典散列前 12 位为前缀的下载。恰好两份时按文件名时间戳排序，核对原名、观测时间、缓存标记、完整散列和启动顺序。同名下载副本也会计入歧义检查。手动改名的文件请用 `--pair`。单独多次 `--runtime` 可以逐份核对，但不验收冷热顺序。仅做本地回放不证明运行时加载。
 
 ## 诊断证据
 
@@ -212,5 +225,7 @@
 观测格式为 `dol-i18n/probe-2`。仅在输入与输出、签名、数量、选包和阶段一致，且能确认加载器版本、选包来源与整组依赖检查成功时，才通过运行时对照。`--check-cache` 额外要求顺序、首次 miss 和再次 hit、采集时间及可见环境一致。诊断脚本没有读写真实存档或清缓存的功能。界面文本、游戏状态、重连与回退需要另行观察。
 
 探针在替换阶段记录旧式 `Version` 段落，并在手动导出时读取 `window.StartConfig.version`。版本来源见导出的 `gameSource` 与核验结果的 `game_source`。两处都有值时要求一致，完整版本必须符合包的 GameVersion。不会用包声明补写实测版本。联合核验要求两次均读到版本且来源一致，单次替换核对不代替联合核验。
+
+计数和时间必须为整数。两份格式有效的冷热观测各存本地记录，并在同一目录生成 `pair-*.json` 联合结论。记录绑定批次、包与词典散列、两份文件的有序散列和单次核对情况。整组失败时保留 `failure` 和环境变化字段 `changed`。加载器、来源、游戏、版本来源、协议或 Mod 顺序发生变化均需复核。缺文件、内容无法解析或自动选取有歧义时不能形成联合记录。`--dry-run` 不写入。`manual` 中的界面交互和回退保持未验证，实际情况写入 `field-notes.txt`。
 
 命令行记录可用 `--json` 读取。成功对象有 schema、ok、command 和 result，失败对象有 error.code、error.message 和 error.details。`--events` 的阶段事件独立写到 stderr。`validate` 成功表示审核表可解析，`pending` 与 `unexplained` 仍可能非零。运行示例与真实验收流程见 [Windows 指南](WINDOWS.md)。

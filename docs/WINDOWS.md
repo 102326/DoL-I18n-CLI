@@ -4,16 +4,24 @@
 
 ## 分槽检查
 
-本节使用 [dev-mac 源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/dev-mac.zip) 或已包含 `inspect-undies` 的提交。在含 `dol-i18n.cmd` 的目录用 PowerShell 执行。可以解压到单独目录，沿用上次的项目配置和分析目录。无需先合并分支或跑完整 `run`。
+本节和下面的批次对照使用 [dev-mac 源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/dev-mac.zip) 或含这些改动的版本。在含 `dol-i18n.cmd` 的目录用 PowerShell 执行。可以解压到单独目录，沿用上次的项目配置和分析目录。无需先合并分支或跑完整 `run`。
 
 **先看旧批次。** 若保留了上次的分析结果，指定含 `manifest.json` 的那一层目录。下面命令不需要源码和 HTML，也不读取后续手填审核表。没有旧批次时直接进行下一步。
 
 ```powershell
 $prior = 'D:\I18n\work\runs\替换成上次的批次目录名'
-.\dol-i18n.cmd inspect-undies --baseline $prior
+$check = .\dol-i18n.cmd inspect-undies --baseline $prior --json | ConvertFrom-Json
+if (!$check.ok) { throw ($check.error | ConvertTo-Json -Depth 5) }
+$check.result | Select-Object run, previous_auto, inspected, flagged
+$check.result.by_reason
+$check.result.mixed | Select-Object rows, calls, undies_rows, undies_calls
+$cases = @($check.result.mixed.cases | Where-Object { $_.undies_calls -gt 0 })
+$cases | Select-Object -First 3 id, line, pos, calls, before_read, flagged
 ```
 
-核对 `previous_auto` 是否对应想看的批次。若 `flagged` 非零，加 `--json` 查看各原因下的目标 ID，在原批次 `rows.jsonl` 定位。保留旧批次，不要改写其中的文件。这个数字只反映本轮新增检查的影响，不能直接从旧复用率扣减。
+核对 `run` 和 `previous_auto` 是否对应想看的批次。若 `flagged` 非零，用 `by_reason` 下的目标 ID 在原批次 `rows.jsonl` 定位。保留旧批次，不要改写其中的文件。这个数字只反映本轮新增检查的影响，不能直接从旧复用率扣减。
+
+`$cases` 只保留曾自动改写且调用 `undies` 的行，先列调用较少的行。`line` 是源码行号，`pos` 是该行在编译段落内的 UTF-16 位置，`before_read` 是下装名读取前的调用次数。按批次和 ID 定位，不在不同段落之间仅凭 `pos` 关联。上次记录为 58 行混排、98 次调用、22 行涉及 `undies`。同一行可多次调用。这个清单不能判断哪次调用实际输出了英文。
 
 **再核对两个名称表。** 以下 `$c` 用已有配置，需含 `old`、`new`、`mod`、`old_host`、`new_host`。即使是完整项目，这个命令也只选固定依赖和指定表。已有 `sample` 缺少依赖时会停止并列出缺项。请用单独配置，保留原样本。只有旧包时也可单独用 `inspect-undies --mod 'D:\I18n\old.mod.zip'` 查看文件线索。
 
@@ -42,6 +50,18 @@ $g = 'base-clothing/clothing-第二张表.js'
 | 复量与恢复 | 从上次 22 条调用中先选可复现的行，再按相同条件对照上次 58 行。分别记录整行与宏单测的英文残留数及分母。刷新、回到原包，核对相同交互。若有新试装包，再用原有冷、热诊断流程核对 |
 
 只有实际核过的项目才记为通过。命令成功、旧版读点存在和中性模拟通过均不证明新包已翻译宏内输出。
+
+## 对照两份已有分析
+
+若已有相同输入、相同范围在两套规则下的分析目录，可直接比较。只有一个批次时跳过此步，无需为了对比重跑完整项目。
+
+```powershell
+$prior = 'D:\I18n\work\runs\原批次目录名'
+$later = 'D:\I18n\work\runs\新批次目录名'
+.\dol-i18n.cmd compare-runs $prior $later
+```
+
+先看旧记录的新增自动、退出自动、仍自动但有变化，再看目标行。两种计数不能相加。加 `--json --limit 5` 可取每类最多 5 个例子。`references.examples.lost` 给出两边旧记录 ID 和目标 ID，`targets.examples.changed` 给出保留自动但内容、位置或角色改变的目标。不同选样、版本、宿主或词典会报 `RUN_INPUTS`。文件损坏时先找完整备份。不要编辑清单来凑齐分母。
 
 ## 推荐先选一个文件
 
@@ -108,7 +128,7 @@ $c = '.\work\source-test\pair.json'
 
 只匹配指定目录这一层、当前词典前缀的两份导出。同词典已多次试验或文件改过名时，用 `--pair '首次文件路径' '刷新后文件路径'` 替换 `--captures "$HOME\Downloads"`。只有一份时用 `--runtime '实际路径.json'`，不判断冷热启动。
 
-这一步会校验当前项目的试验诊断包、清单、顺序及冷启动 miss 和热启动 hit。只执行 `verify --prepared` 时仅检查本地文件。最后仍要在界面检查文字、交互和回退。遇到加载限制请保留记录，不更改浏览器安全策略。
+只执行 `verify --prepared` 会核对普通包、配套诊断包与清单，静态回放诊断包。核验不改写当前批次或审核副本。加入两次观测会核对启动顺序、环境及冷启动 miss 和热启动 hit。两份记录都能解析并匹配文件名时，在项目输出的 `observations\<批次短号>\` 内另存 `pair-*.json`。成功看 `result.runtime.record`，失败看 `error.details.record`。两次分别替换成功仍可能联合失败。最后仍要在界面检查文字、交互和回退。遇到加载限制请保留记录，不更改浏览器安全策略。
 
 ## 1　可选的中性演练
 
@@ -190,14 +210,15 @@ $pkg = 'D:\I18n\替换为实际生成目录\ModI18N-trial-probe.mod.zip'
 | `SAMPLE_TRIAL_ONLY`、`SAMPLE_RETIRE` | 局部样本只允许试验包。范围外去向不明确的旧记录保持未定。 |
 | `SAMPLE_HOST_REQUIRED` | 在本地配置补充 `new_host`，无法提供时保留静态结果。 |
 | `HISTORY_MISSING`、`SAME_REVIEW_BATCH` | 指定旧批次的 `--from-workspace`。若只是同批次复核，请用 `--review` 或 `--pilot`。 |
-| `CAPTURE_COUNT` | 目录中找不到唯一一组当前词典的观测。确认两次下载已完成，再用 `--pair` 选定两份文件。 |
 | `dependency_failed` | 加载器检测到依赖冲突。核对日志、所需 Mod、版本和顺序，包含其他启用的 Mod。 |
 | `dependency_unverified`、`loader_unavailable`、`source_unavailable` | 当前加载器未暴露预期接口。保留版本和日志，不能确认运行时兼容。 |
 | `MOD_ORDER_CHANGED` | 核对加载器、游戏版本及来源、页面协议、选包来源和 Mod 顺序，尤其留意 IndexedDB 中的同名包。 |
 | `PROBE_SCHEMA`、`PROBE_CHANGED` | 保留旧记录，使用当前 CLI 重新 `prepare`，装入新诊断副本后另行导出。不要混用新旧观测。 |
+| `STALE_PREPARED` | 输入、规则或试装版本已变。先核对配置。要复验旧结果时沿用生成时的工具和输入。需要新试装时只对选定样本重新 `prepare`。 |
+| `PREPARED_RECEIPT`、`PREPARED_ANALYSIS` | 保留原目录。前者检查普通包、诊断包与 `build.json` 是否同组。只剩指定副本可用 `--package` 单独验。后者表示缺少分析清单，确认范围后可用 `verify --prepared --no-cache` 在内存重算。 |
+| `CAPTURE_NAME`、`CAPTURE_COUNT` | 目录内多组、重复下载、改名或时间戳有疑问。确认实际下载文件，按冷、热顺序显式传 `--pair`，仍会检查内容与时间。 |
 | `CONFIG_CONFLICT` | 当前参数与已有项目不同，检查配置或为另一对输入新建独立项目。 |
-| `NO_PREPARED` 或 `STALE_PREPARED` | 当前项目未完成准备或输入已改变。复核配置和抽样表后重新执行 prepare。 |
-| `PREPARED_RECEIPT` | 当前试验包或清单缺失或有改动。保留副本，核对来源后再准备。 |
+| `NO_PREPARED` | 当前项目未完成准备。复核配置和抽样表后重新执行 `prepare`。 |
 | `GAME_UNOBSERVED` | 等游戏启动完成后再导出。检查游戏是否提供 `StartConfig.version` 或旧式 `Version` 段落。两份记录都需有游戏版本。 |
 | `game_version_conflict` 或 `game_version` | 检查页面上的版本来源是否相符，再核对新版 HTML、源码与实际启用的包。保留失败文件，勿手改观测。 |
 | `NO_EARLYLOAD` | 先核对旧壳脚本。仅静态或普通包可继续，无法按本流程判定诊断通过。 |
