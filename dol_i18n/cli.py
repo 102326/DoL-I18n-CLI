@@ -93,6 +93,9 @@ def parser():
             reviews.add_argument("--review", type=Path, help="指定审核表 CSV/JSONL")
             sub.set_defaults(trial=True, probe=True)
         if name == "review":
+            from .focus import selector
+            sub.add_argument("--focus", action="append", type=selector, metavar="PATH[:FIRST[-LAST]]",
+                             help="按新版文件或行段生成待审副本，可重复。搭配审核表时只看进度")
             sub.add_argument("--from-review", type=Path, help="已人工确认的旧批次 CSV/JSONL，仅生成建议")
             sub.add_argument("--from-workspace", type=Path, help="包含旧批次 runs 的输出目录")
             current = sub.add_mutually_exclusive_group()
@@ -190,6 +193,10 @@ def dispatch(args, event):
             args.review = pilot_path(cfg.output, result["run"])
         _, stats = finalize(result["run"], data["rows"], data["refs"], args.review, units=data["units"])
         result["validation"] = stats
+        if name == "review" and args.focus:
+            from .focus import focus
+            result["focus"] = focus(cfg.output, result["run"], data["rows"], args.focus,
+                                    export=not args.dry_run and args.review is None)
         if name == "review" and args.from_review:
             from .history import suggest
             result["suggestions"] = suggest(cfg, result, data["rows"], args.from_review,
@@ -286,6 +293,13 @@ def human(name, result):
         progress = result["validation"]
         print(f"本次审核后  已选 {progress['selected']}  仍待审 {progress['pending']}  "
               f"有效操作 {progress['review_actions']}  未解释旧记录 {progress['unexplained']}")
+    if "focus" in result:
+        view = result["focus"]
+        print("所选新版目标", dumps(view["decisions"]), "范围外待审", view["outside_pending"])
+        print("待审提示（需逐条确认）", dumps(view["hints"]))
+        if "csv" in view:
+            print("已保留原副本" if view["file_status"] == "preserved" else "局部审核副本", view["csv"])
+            print("编辑后用 --review 显式导入。此表不含旧记录退役项。")
     if "suggestions" in result:
         hints = result["suggestions"]
         print(f"历史建议 {hints['count']} 条  上下文变化 {hints['context_changed']} 条  "

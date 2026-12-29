@@ -54,6 +54,78 @@ class Workflow(unittest.TestCase):
         self.assertEqual(another["build"]["artifacts"][0]["sha256"], package["sha256"])
         self.assertEqual(self.cli("verify","--standalone","--package",package["path"])["replay"],"structure_only")
 
+    def test_review_focus_is_a_view_of_the_same_run(self):
+        cfg = fixture(self.root)
+        self.cli("review", "--focus", "b/menu.twee:7-3", code=2)
+        self.cli("review", "--focus", "../b/menu.twee", code=2)
+        scope = ("review", "--focus", r"b\menu.twee", "--focus", "b/menu.twee:1-60")
+        preview = self.cli(*scope, "--dry-run")
+        self.assertFalse(cfg.output.exists())
+        self.assertNotIn("csv", preview["focus"])
+        res = self.cli(*scope)
+        view = res["focus"]
+        self.assertEqual(res["run"], preview["run"])
+        self.assertEqual(view["decisions"], dict(auto=16, review=6))
+        self.assertEqual(view["hints"], dict(text=6))
+        self.assertEqual(view["outside_pending"], 0)
+        self.assertEqual(view["file_status"], "created")
+        sheet = Path(view["csv"])
+        with sheet.open(encoding="utf-8-sig", newline="") as f:
+            form = list(csv.DictReader(f))
+        self.assertEqual(len(form), 6)
+        self.assertEqual(len(set(item["id"] for item in form)), 6)
+        self.assertTrue(all(item["run"] == res["run"] and item["path"] == "b/menu.twee"
+                            and not item["action"] and not item["translation"] for item in form))
+        self.assertFalse(any(item["id"].startswith("ref-") for item in form))
+        row = next(item for item in form if item["name"] == "AddA")
+        line = row["line"]
+        one = ("review", "--focus", f"b/menu.twee:{line}")
+        sub = self.cli(*one)["focus"]
+        self.assertEqual((sub["decisions"], sub["outside_pending"]), (dict(review=1), 5))
+        self.assertNotEqual(sub["csv"], str(sheet))
+        row.update(action="approve", translation="单车停放处")
+        with sheet.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(row))
+            writer.writeheader()
+            writer.writerows(form)
+        changed = hashfile(sheet)
+        again = self.cli("review", "--focus", "b/menu.twee")
+        self.assertEqual(again["focus"]["file_status"], "preserved")
+        self.assertEqual(hashfile(sheet), changed)
+        self.assertEqual(again["validation"]["review_actions"], 0)
+        after = self.cli(*one, "--review", sheet)
+        self.assertEqual(after["focus"]["decisions"], dict(approved=1))
+        self.assertEqual(after["validation"]["pending"], 5)
+        self.assertNotIn("csv", after["focus"])
+        self.assertEqual(self.cli("prepare", "--review", sheet)["build"]["stats"]["selected"], 45)
+        self.assertEqual(self.cli(*scope, "--focus", "b/menu.twee:999", code=2)["code"], "FOCUS_EMPTY")
+        self.assertNotIn("csv", self.cli("review", "--focus", "a/menu.twee")["focus"])
+
+    def test_focus_hints_do_not_authorize_or_hide_code(self):
+        from dol_i18n.focus import focus, selector
+        from dol_i18n.review import decisions
+
+        snippets = [
+            ('<<set _mode to $index>>', [], "logic"),
+            ('<<set _caption to "Visible title">>', ["候选"], "mixed"),
+            ('<<set _route to "menu">>', [], "check"),
+            ('<<run showDialog("Warning")>>', [], "check"),
+            ('<<case "ok">>Confirm', [], "mixed"),
+            ('<<button "Show">>', [], "mixed"),
+            ('=SUM(2,3)', [], "check"),
+        ]
+        rows = [dict(id=str(i), path="menu.twee", name="Menu", line=i+1, decision="review",
+                     kind="js" if text.startswith("=") else "passage", original=text, previous="",
+                     candidates=choices, issues=["macro"] if choices else ["untranslated"])
+                for i, (text, choices, _) in enumerate(snippets)]
+        (self.root/"review").mkdir()
+        view = focus(self.root, "a"*64, rows, [selector("menu.twee")], export=True)
+        sheet = list(decisions(Path(view["csv"])))
+        self.assertEqual([r["hint"] for r in sheet], [hint for _, _, hint in snippets])
+        self.assertEqual(sheet[-1]["original"], "'=SUM(2,3)")
+        self.assertTrue(all(not r["action"] and not r["translation"] for r in sheet))
+        self.assertTrue(all(r["decision"] == "review" for r in rows))
+
     def test_strict_and_trial(self):
         cfg=fixture(self.root)
         source=hashfile(cfg.mod)

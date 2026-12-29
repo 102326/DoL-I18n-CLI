@@ -6,7 +6,7 @@
 
 [工程架构](docs/ARCHITECTURE.md) · [开发路线](docs/ROADMAP.md) · [Windows 首次接入指南](docs/WINDOWS.md) · [macOS 离线开发](docs/MAC.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
-[2026-12-29 Windows 实测与复查步骤](docs/WINDOWS-HANDOFF-2026-12-29.md) 记录了 `undies` 两个名称表的配对与缺失回退。在固定服装和人物状态下，58 行样本中检出英文的行数从 43 降至 24。仍有未解释旧译，只能生成试装包。
+[Windows 实测与复查步骤](docs/WINDOWS-HANDOFF-2026-12-29.md#开局与设置导航)记录了开局和设置导航的审核、互动与回退。两份文件中有 675 条待审，`review --focus` 可以只取这次要看的 32 条。普通试装包的欢迎说明已显示中文，一个动态按钮仍显示英文。当前只验证了局部试装。
 
 [选样与审核验证记录](docs/SAMPLE-TESTS.md) 包含可直接复跑的中性示例。开发版 `0.2.0.dev0` 增加了文件选样、段落差异、跨批参考和本机实测笔记。
 
@@ -17,9 +17,12 @@
 ```powershell
 .\dol-i18n.cmd sample -c .\work\pair.json --old 'D:\I18n\old' --new 'D:\I18n\new' --file 'a/menu.twee'
 .\dol-i18n.cmd report -c .\work\pair.json
+.\dol-i18n.cmd review -c .\work\pair.json --focus 'a/menu.twee'
 ```
 
 只做源码对账可先到这里。若材料齐备，参照 [Windows 小样本步骤](docs/WINDOWS.md) 直接用带选样参数的 `prepare` 开始。局部项目只能生成试验包，构建需要新版编译 HTML 核对目标。已有范围保存在配置里，抽样审核表仅用于处理选中范围内的部分待审行。
+
+`--focus` 使用 `dev` 分支工具，旧版本可先查 `review --help`。只审部分行时可指定 `--focus 'a/menu.twee:15-36'`。编辑导出的 CSV 后，需显式传入 `--review` 才会采用决定。见[按新版位置审核](docs/CONTRACT.md#按新版位置审核)。
 
 已有分析目录时可以跳过首次接入。`inspect-undies --baseline` 列出[混排行复测清单](docs/WINDOWS.md#分槽检查)。同一组输入已有两份分析时，用 [compare-runs](docs/WINDOWS.md#对照两份已有分析) 逐条核对自动处理的增减和改写。两个命令只读指定批次，无需原包、源码或浏览器。
 
