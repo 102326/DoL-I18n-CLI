@@ -118,6 +118,8 @@ def check_span(macros, start, original, value, *, reviewed=False):
     end = start + len(original)
     frame = macros.around(start, end)
     errors = check(original, value, frame=frame)
+    if not errors and lower_names.changed_fragment(macros.body, start, end, value):
+        return ["worn_fragment"], None
     if reviewed and errors:
         proof = pronouns.change(macros.passage, original, value, errors)
         if proof and pronouns.direct_line(macros, start, end, frame):

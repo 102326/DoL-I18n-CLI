@@ -304,6 +304,8 @@ class Undies(unittest.TestCase):
         rows = [
             dict(kind="passage", name="Desk", pos=0, id="read", original=text,
                  translation="<<undies>>检查$worn.lower.name。", decision="auto"),
+            dict(kind="passage", name="Detail", pos=utf16("📦 $worn."), id="partial",
+                 original="under_lower", translation="genitals", decision="auto"),
             dict(kind="js", name=name, pos=utf16(PREFIX), id="key", original=PROP,
                  translation='name_cap: "改名",', decision="auto"),
             dict(kind="js", name=name, pos=utf16(PREFIX+PROP+"\n  "), id="label", original=desc,
@@ -311,19 +313,21 @@ class Undies(unittest.TestCase):
             dict(kind="js", name=name, pos=-1, id="pending", decision="review"),
         ]
         units = [dict(name="Desk", kind="passage", body=text, host="exact"),
+                 dict(name="Detail", kind="passage", body="📦 $worn.under_lower.name.", host="exact"),
                  dict(name=name, kind="js", body=script, host="exact")]
         state = dict(rules="scope.1")
         write_lines(folder/"rows.jsonl", rows)
         write_lines(folder/"units.jsonl", units)
-        write_json(folder/"summary.json", dict(targets=4, decisions=dict(auto=3, review=1)))
+        write_json(folder/"summary.json", dict(targets=5, decisions=dict(auto=4, review=1)))
         write_json(folder/"manifest.json", dict(run=sha(dumps(state)), state=state, files=report_files(folder)))
         before = report_files(folder)
         result = io.StringIO()
         with redirect_stdout(result):
             self.assertEqual(main(["--json", "inspect-undies", "--baseline", str(folder)]), 0)
         report = json.loads(result.getvalue())["result"]
-        self.assertEqual(report["by_reason"], {"clothing_key": ["key"], "worn_order": ["read"]})
-        self.assertEqual((report["previous_auto"], report["inspected"], report["flagged"]), (3, 3, 2))
+        self.assertEqual(report["by_reason"], {"clothing_key": ["key"], "worn_order": ["read"],
+                                               "worn_fragment": ["partial"]})
+        self.assertEqual((report["previous_auto"], report["inspected"], report["flagged"]), (4, 4, 3))
         self.assertEqual(report_files(folder), before)
         self.assertEqual(self.cli("--baseline", str(folder), code=2)["code"], "BASELINE_OPTIONS")
         (folder/"units.jsonl").write_bytes(b"")

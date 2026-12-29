@@ -53,16 +53,16 @@ NAME = "$worn.lower.name"
 LOCAL = "$worn.lower.cn_name_cap"
 # Generic validation must not move a read across a call even if the translator
 # kept the English variable. Macro arguments are checked inside their own slot.
-_OPERATION = re.compile(MACRO.pattern +
-                        r"|\$worn\.(?:lower|under_lower|genitals)\.(?:name|cn_name_cap|name_cap)(?!\w)", re.ASCII)
+_READ = re.compile(r"\$worn\.(?:lower|under_lower|genitals)\.(?:name|cn_name_cap|name_cap)(?!\w)", re.ASCII)
+_OPERATION = re.compile(MACRO.pattern + "|" + _READ.pattern, re.ASCII)
 # SugarCube's escaped print. No expression or identifier comes from the translator.
 FALLBACK = ('<<- (typeof $worn.lower.cn_name_cap === "string" && '
             '$worn.lower.cn_name_cap) || $worn.lower.name>>')
 _NAME = re.compile(r'name_cap: "[^"\\\r\n]+",')
 _LINE = re.compile(r'^[ \t]*(' + _NAME.pattern + r')[ \t]*$', re.M)
 _PROPERTY = re.compile(
-    r"""(?:(?:^|(?<=[{,]))[ \t]*(?P<key>name|name_cap|"name"|"name_cap"|'name'|'name_cap')\s*:\s*)?"""
-    + "(?:" + JS_PART.pattern + ")", re.M)
+    r"""(?:^|(?<=[{,]))[ \t]*(?P<key>name|name_cap|"[\w$]+"|'[\w$]+')\s*:|"""
+    + JS_PART.pattern + r"|(?P<delimiter>[\[\]{}(),;])", re.M)
 _APPEND = re.compile(r'[ \t]*cn_name_cap:[ \t]*"([A-Za-z0-9\u3400-\u9fff]{1,64})",')
 _EN = re.compile(r"""[a-zA-Z0-9 \t.,!?"'“”‘’…—–()-]*""")
 _ZH = re.compile(r"""[\u3400-\u9fff0-9 \t，。！？、：；“”‘’「」『』…—（）·～.,!?"()-]*""")
@@ -74,12 +74,25 @@ def dependencies(call):
 
 
 def key_positions(body):
-    """Protect both the JS property name and its string value, even on split spans."""
+    """Protect quoted keys and every literal in a name expression, even on split spans."""
     extra = astrals(body)
     positions = set()
+    depth, protected = 0, None
     for m in _PROPERTY.finditer(mask_script(body)):
-        if m["key"] and m["quote"]:
-            positions.update((offset16(extra, m.start("key")), offset16(extra, m.start("quote"))))
+        if m["key"]:
+            positions.add(offset16(extra, m.start("key")))
+            if protected is None and m["key"].strip("\"'") in ("name", "name_cap"):
+                protected = depth
+        elif m["delimiter"]:
+            if m[0] in "([{":
+                depth += 1
+            else:
+                if protected == depth:
+                    protected = None
+                if m[0] in ")]}":
+                    depth -= 1
+        elif protected is not None and m["quote"]:
+            positions.add(offset16(extra, m.start()))
     return positions
 
 
@@ -111,6 +124,17 @@ def read_order(text):
         else:
             reads.append((ordinal, token[0]))
     return reads
+
+
+def changed_fragment(body, start, end, value):
+    """A TypeB span such as 'name' can be the suffix of a longer variable."""
+    width = len("$worn.under_lower.cn_name_cap")+1
+    left = body[max(0, start-width):start]
+    source = body[start:end]
+    if "$" not in left and "$" not in source and "$" not in value:
+        return False
+    right = body[end:end+width]
+    return _READ.findall(left+source+right) != _READ.findall(left+value+right)
 
 
 def guarded(original, translated):

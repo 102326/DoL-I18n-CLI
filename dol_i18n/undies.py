@@ -238,33 +238,34 @@ def baseline(folder):
             "BAD_MANIFEST", "需要 runs 下已有的分析批次目录", 3)
     run = manifest["run"]
     summary = checked(folder, run, required=("rows.jsonl", "units.jsonl", "summary.json"))
-    chosen = []
-    automatic = total = 0
+    selected = []
+
+    def units():
+        for u in read_lines(folder/"units.jsonl"):
+            if (u["kind"] == "js" and lower_names.CLOTHING.fullmatch(u["name"])
+                    or u["kind"] == "passage" and "$worn." in u["body"]):
+                selected.append(u)
+            yield u
+
+    # Even a non-selected unit can shadow an outer macro.
+    lower = lower_names.Context(units())
+    names = Counter((u["kind"], u["name"]) for u in selected)
+    checks = PassageChecks.from_units(selected)
+    blocked = defaultdict(list)
+    reads, fields = [], 0
+    automatic = total = inspected = 0
     for row in read_lines(folder/"rows.jsonl"):
         total += 1
         if row["decision"] != "auto":
             continue
         automatic += 1
-        if (row.get("lower_name") or row["kind"] == "js" and lower_names.CLOTHING.fullmatch(row["name"])
-                or row["kind"] == "passage" and ("$worn." in row["original"] or "$worn." in row["translation"])):
-            chosen.append(row)
-    require(total == summary["targets"] and automatic == summary["decisions"].get("auto", 0),
-            "BASELINE_COUNT", "自动项或目标数与旧摘要不符", 3)
-    names = {(r["kind"], r["name"]) for r in chosen}
-    selected = []
-    def units():
-        for u in read_lines(folder/"units.jsonl"):
-            if (u["kind"], u["name"]) in names:
-                selected.append(u)
-            yield u
-    # Even a non-selected unit can shadow an outer macro.
-    lower = lower_names.Context(units())
-    require(Counter((u["kind"], u["name"]) for u in selected) == Counter(names),
-            "BASELINE_TARGET", "旧自动项对应的宿主缺少或重名", 3)
-    checks = PassageChecks.from_units(selected)
-    blocked = defaultdict(list)
-    reads, fields = [], 0
-    for row in chosen:
+        target = row["kind"], row["name"]
+        if (target not in names and not row.get("lower_name")
+                and not (row["kind"] == "passage" and "$worn." in row["original"])
+                and not (row["kind"] == "js" and lower_names.CLOTHING.fullmatch(row["name"]))):
+            continue
+        require(names[target] == 1, "BASELINE_TARGET", "旧自动项对应的宿主缺少或重名", 3)
+        inspected += 1
         errors = checks.check(row, row["translation"])
         if row.get("lower_name"):
             role = lower_names.shape(row["kind"], row["name"], row["original"], row["translation"], errors)
@@ -274,11 +275,16 @@ def baseline(folder):
                 fields += 1
             else:
                 reads.append(row["id"])
-        elif "clothing_key" in errors or "worn_order" in errors:
-            blocked["clothing_key" if "clothing_key" in errors else "worn_order"].append(row["id"])
+        else:
+            for error in ("clothing_key", "worn_order", "worn_fragment"):
+                if error in errors:
+                    blocked[error].append(row["id"])
+                    break
+    require(total == summary["targets"] and automatic == summary["decisions"].get("auto", 0),
+            "BASELINE_COUNT", "自动项或目标数与旧摘要不符", 3)
     if reads and not fields:
         blocked["missing_provider"].extend(reads)
-    return dict(mode="baseline_only", run=run, previous_auto=automatic, inspected=len(chosen),
+    return dict(mode="baseline_only", run=run, previous_auto=automatic, inspected=inspected,
                 flagged=sum(map(len, blocked.values())), by_reason=dict(blocked))
 
 

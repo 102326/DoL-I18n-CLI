@@ -130,6 +130,18 @@ class LowerNames(unittest.TestCase):
         for prefix in ("const choice = flag ? obj.name : ", "const choice = flag ? name_cap : "):
             self.assertEqual(check_script("clothing-demo.js", 0, prefix+'"Blue"', prefix+'"蓝色"'), [])
 
+    def test_key_protection_tracks_nested_expressions_to_the_property_boundary(self):
+        from dol_i18n.validation import check_script
+        for item in ('name: ("Blue")', 'name: "Old " + "Blue"', 'name_cap: choose(0, "Blue")',
+                     'name: ["Old", "Blue"][1]', 'name: condition ? "Old" : "Blue"'):
+            text = "{ "+item+', description: "Box" }'
+            with self.subTest(text=text):
+                self.assertEqual(check_script("clothing-box.js", 0, text, text.replace("Blue", "Red")),
+                                 ["clothing_key"])
+                self.assertEqual(check_script("clothing-box.js", 0, text, text.replace("Box", "盒子")), [])
+        self.assertEqual(check_script("clothing-box.js", 0, '"label": "Box"', '"name_cap": "Box"'),
+                         ["clothing_key"])
+
     def test_field_is_verbatim_but_fallback_is_an_adaptation(self):
         rows, refs, units = compare_inputs()
         reader, provider = rows
@@ -293,6 +305,24 @@ def mixed(text=MIXED, *, widget=True, body=WIDGETS, helpers=HELPERS, **opts):
 @patch("dol_i18n.pronouns.WIDGET_SHA256", sha(WIDGETS))
 @patch("dol_i18n.lower_names.HELPERS", {path: sha(s) for path, s in HELPERS.items()})
 class MixedLowerNames(unittest.TestCase):
+    def test_package_only_fragment_cannot_switch_an_inline_slot_or_property(self):
+        text = "Check $worn.under_lower.name."
+        for part, replacement in [("under_lower", "genitals"), ("name", "cn_name_cap"),
+                                  ("under_lower.name", "lower.name"), ("name.", "cn_name_cap。")]:
+            pos = utf16(BEFORE+text[:text.index(part)])
+            entry = dict(pN="Shop", f=part, t=replacement, pos=pos)
+            request = data(text=text)
+            request["typeB"][STORY] = [entry]
+            with self.subTest(part=part):
+                rows, refs, units = compare_inputs(request, mixed(text), mixed(text))
+                row, = [r for r in rows if r["original"] == part]
+                refused(self, request, row, rows, refs, units, standalone=False)
+                self.assertIn("worn_fragment", row["issues"])
+        request["typeB"][STORY] = [dict(pN="Shop", f="Check", t="检查", pos=utf16(BEFORE))]
+        rows, refs, units = compare_inputs(request, mixed(text), mixed(text))
+        self.assertEqual(next(r for r in rows if r["original"] == "Check")["decision"], "auto")
+        self.assertEqual(len(replay(compile_payload(request, rows, refs), units)), 2)
+
     def test_literal_js_overrides_only_disable_the_affected_call(self):
         for script, disabled in [('Macro.add("undies", custom);', True), ("Macro.delete('outfitChecks')", True),
                                  ('// Macro.add("undies", custom);', False),
