@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from pathlib import Path
 
-from .common import (Problem, atomic, hashfile, read_json, require, safe_cell,
+from .common import (Problem, atomic, hashfile, read_json, read_lines, require, safe_cell, sha,
                      write_csv, write_json)
 from .config import project
 from .dictionary import inspect_mod
-from .pack import build
-from .pipeline import execute
+from .pack import PROBE, build, output_version
+from .pipeline import analyze, checked, execute, snapshot
 
 
 def spot_checks(rows, limit=12):
@@ -149,18 +150,74 @@ def prepare(cfg, args, event):
     return result
 
 
-def prepared_package(output, run):
-    pointer = output / "prepared.json"
+def prepared_inputs(cfg, args, event):
+    """Validate the selection before extraction. Never replace current.json or a review."""
+    require(not args.receipt, "PREPARED_RECEIPT", "--prepared 自动核对两个试验包及其原清单")
+    pointer = cfg.output / "prepared.json"
     record = read_json(pointer) if pointer.is_file() else {}
     require(isinstance(record, dict) and record.get("status") == "ready" and
             record.get("profile") == "trial" and isinstance(record.get("build_id"), str) and
             re.fullmatch("[0-9a-f]{16}", record["build_id"]),
             "NO_PREPARED", "没有已完成的试验包，请先运行 prepare", 4)
-    require(record.get("run") == run, "STALE_PREPARED", "当前输入已改变，请重新运行 prepare", 4)
-    folder = output / "packages" / run[:20] / record["build_id"]
+    event("inventory")
+    run, state = snapshot(cfg)
+    require(record.get("run") == run, "STALE_PREPARED", "当前输入或规则已改变，请核对配置后重新准备", 4)
+    folder = cfg.output / "packages" / run[:20] / record["build_id"]
     receipt = folder / "build.json"
     package = folder / "ModI18N-trial-probe.mod.zip"
-    require(receipt.is_file() and record.get("receipt_sha256") == hashfile(receipt)
-            and package.is_file() and record.get("probe_sha256") == hashfile(package),
-            "PREPARED_RECEIPT", "试验包或清单缺失或有改动，请复核原目录", 4)
-    return package
+    normal = folder / "ModI18N-trial.mod.zip"
+    require(receipt.is_file() and record.get("receipt_sha256") == hashfile(receipt),
+            "PREPARED_RECEIPT", "试验清单缺失或有改动，请复核原目录", 4)
+    ordinary, probe = _pair(read_json(receipt), run, normal, package)
+    require(record.get("probe_sha256") == probe["sha256"], "PREPARED_RECEIPT", "诊断包与准备记录不符", 4)
+    game = state["sources"]["new"]["version"]
+    require(output_version(cfg, game, ordinary["dictionary_sha256"]) == ordinary["mod_version"]
+            and ordinary["game_dep"] == "="+game, "STALE_PREPARED", "试装版本已改变，请核对配置后重新准备", 4)
+    analysis = cfg.output/"runs"/run[:20]
+    if args.no_cache:
+        data, summary = analyze(cfg, state, event)
+        require(snapshot(cfg)[0] == run, "INPUT_CHANGED", "回放期间输入已改变，请重跑", 3)
+        units = data["units"]
+    else:
+        require((analysis/"manifest.json").is_file(), "PREPARED_ANALYSIS",
+                "原分析清单缺失，可用 verify --prepared --no-cache 显式在内存重算", 4)
+        event("resume")
+        summary = checked(analysis, run)
+        units = list(read_lines(analysis/"units.jsonl"))
+    result = dict(run=run, cached=not args.no_cache, sources=state["sources"], summary=summary,
+                  folder=str(analysis), persisted=(analysis/"manifest.json").is_file(),
+                  ordinary=dict(ordinary, path=str(normal), verification="paired_content"))
+    return result, dict(units=units), package
+
+
+def _pair(receipt, run, normal, package):
+    """Both ZIPs passed exact replay at build time. Bind those bytes to one dictionary."""
+    entries = receipt.get("artifacts") if isinstance(receipt, dict) else None
+    require(isinstance(entries, list) and len(entries) == 2 and receipt.get("profile") == "trial"
+            and receipt.get("run") == run and all(isinstance(x, dict) for x in entries),
+            "PREPARED_RECEIPT", "试验清单应含同一批次的普通包和诊断包", 4)
+    ordinary, probe = entries if entries[0].get("probe") is False else entries[::-1]
+    require(ordinary.get("probe") is False and probe.get("probe") is True
+            and isinstance(ordinary.get("mod_version"), str)
+            and probe.get("mod_version") == ordinary["mod_version"]+"-probe"
+            and isinstance(ordinary.get("dictionary_sha256"), str)
+            and isinstance(ordinary.get("game_dep"), str)
+            and all(type(x.get(k)) is int and x[k] >= 0 for x in entries for k in ("entries", "target_count"))
+            and all(ordinary.get(k) == probe.get(k) for k in ("entries", "dictionary_sha256", "game_dep", "target_count"))
+            and normal.is_file() and hashfile(normal) == ordinary.get("sha256")
+            and package.is_file() and hashfile(package) == probe.get("sha256"),
+            "PREPARED_RECEIPT", "普通包和诊断包缺失、被修改或不属于同一组试验，请核对两个 ZIP", 4)
+    # Only replay once. The probe is checked against the original shell by describe().
+    # Apart from boot and the added probe, all uncompressed bytes must match.
+    boot, _ = inspect_mod(normal, dictionary=False)
+    diagnostic, _ = inspect_mod(package, dictionary=False)
+    early = boot.get("scriptFileList_earlyload", [])
+    with zipfile.ZipFile(normal) as a, zipfile.ZipFile(package) as b:
+        names = set(a.namelist())
+        require(PROBE not in names and set(b.namelist()) == names | {PROBE}
+                and boot["version"] == ordinary["mod_version"]
+                and diagnostic == dict(boot, version=probe["mod_version"], scriptFileList_earlyload=[PROBE]+early)
+                and sha(a.read("i18n.json")) == ordinary["dictionary_sha256"]
+                and all(a.read(k) == b.read(k) for k in names - {"boot.json", "i18n.json"}),
+                "PREPARED_RECEIPT", "普通包与诊断包的壳或字典内容不一致", 4)
+    return ordinary, probe

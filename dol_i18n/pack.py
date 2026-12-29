@@ -248,6 +248,12 @@ def verify_receipt(candidate, report, run, base, receipt=None):
     return record["profile"]
 
 
+def output_version(cfg, game, fingerprint):
+    if cfg.sample:
+        return (cfg.mod_version or f"v{game}") + "-sample-" + fingerprint[:12]
+    return cfg.mod_version or f"v{game}-p0-{fingerprint[:12]}"
+
+
 def build(cfg, args, result, data):
     from .pipeline import snapshot
     if cfg.sample:
@@ -272,9 +278,7 @@ def build(cfg, args, result, data):
     raw = dumps(payload).encode("utf-8")
     fingerprint = sha(raw)
     game = result["sources"]["new"]["version"]
-    version = cfg.mod_version or f"v{game}-p0-{fingerprint[:12]}"
-    if cfg.sample:
-        version = (cfg.mod_version or f"v{game}") + "-sample-" + fingerprint[:12]
+    version = output_version(cfg, game, fingerprint)
     boot = make_boot(original, game, version)
     probe_boot = make_boot(original, game, version+"-probe", True) if args.probe else None
     require(snapshot(cfg)[0] == run, "INPUT_CHANGED", "构建前输入已改变，请重新对账", 3)

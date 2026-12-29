@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from dol_i18n.common import OUTPUT, STORY, Problem, sha, utf16, write_lines
+from dol_i18n.common import OUTPUT, STORY, Problem, dumps, sha, utf16, write_json, write_lines
 from dol_i18n.dictionary import from_mod
 from dol_i18n.matching import account, compare
 from dol_i18n.pack import compile_payload, replay
@@ -305,6 +305,62 @@ def mixed(text=MIXED, *, widget=True, body=WIDGETS, helpers=HELPERS, **opts):
 @patch("dol_i18n.pronouns.WIDGET_SHA256", sha(WIDGETS))
 @patch("dol_i18n.lower_names.HELPERS", {path: sha(s) for path, s in HELPERS.items()})
 class MixedLowerNames(unittest.TestCase):
+    def test_retest_list_reuses_original_decisions_and_counts_calls_separately(self):
+        from dol_i18n.pipeline import report_files
+        from dol_i18n.undies import baseline
+
+        def collect(folder, rows, units, counts):
+            state = dict(rules="previous")
+            write_lines(folder/"rows.jsonl", rows)
+            write_lines(folder/"units.jsonl", units)
+            counts_by_decision = dict(auto=sum(r["decision"] == "auto" for r in rows))
+            write_json(folder/"summary.json", dict(targets=len(rows), decisions=counts_by_decision,
+                                                   lower_mixed=counts))
+            write_json(folder/"manifest.json", dict(run=sha(dumps(state)), state=state, files=report_files(folder)))
+            return baseline(folder)
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            text = "<<undies>>"+LINE+"<<undies>><<he>><<He>>"
+            old = "<<undies>>"+OLD+"<<undies>><<he>><<He>>"
+            rows, _, units = compare_inputs(data(text=text, translation=old), mixed(text), mixed(text))
+            self.assertEqual(rows[0]["decision"], "auto")
+            counts = dict(rows=1, calls=4, by_macro=[dict(name=k, count=n)
+                          for k, n in [("He", 1), ("he", 1), ("undies", 2)]])
+            report = collect(folder, rows, units, counts)
+            mixed_rows = report["mixed"]
+            self.assertEqual((mixed_rows["rows"], mixed_rows["calls"], mixed_rows["undies_rows"],
+                              mixed_rows["undies_calls"]), (1, 4, 1, 2))
+            case, = mixed_rows["cases"]
+            self.assertEqual(case["calls"], ["undies", "undies", "he", "He"])
+            self.assertEqual(case["before_read"], 1)
+            self.assertEqual(mixed_rows["undies_without_other_macros"], 0)
+            self.assertEqual(case["pos"], utf16(BEFORE))
+            self.assertEqual(case["id"], rows[0]["id"])
+            self.assertFalse(case["flagged"])
+            self.assertNotIn("Brush", dumps(report))
+            self.assertNotIn("拍掉", dumps(report))
+            self.assertNotIn("shop.twee", dumps(report))
+            # Removing an outer provider must keep the old denominator and mark the case.
+            missing = collect(folder, rows[:1], units, counts)
+            self.assertTrue(missing["mixed"]["cases"][0]["flagged"])
+            self.assertEqual(missing["mixed"]["undies_rows"], 1)
+            for bad in (dict(counts, calls=2), dict(counts, rows=3), dict(counts, by_macro=[])):
+                with self.assertRaisesRegex(Problem, "混排"):
+                    collect(folder, rows, units, bad)
+            rows[0]["lower_calls"] = ["he", "He", "undies", "undies"]
+            with self.assertRaisesRegex(Problem, "混排"):
+                collect(folder, rows, units, counts)
+            text = "<<undies>>"+LINE+"<<undies>>"
+            request = data(text=text, translation="<<undies>>"+OLD+"<<undies>>")
+            single, _, units = compare_inputs(request, mixed(text), mixed(text))
+            single.append(dict(single[0], id="waiting", decision="review"))
+            counts = dict(rows=1, calls=2, by_macro=[dict(name="undies", count=2)])
+            report = collect(folder, single, units, counts)
+            self.assertEqual(report["mixed"]["undies_without_other_macros"], 1)
+            self.assertEqual(report["mixed"]["undies_calls"], 2)
+            self.assertEqual(report["mixed"]["rows"], 1)
+
     def test_package_only_fragment_cannot_switch_an_inline_slot_or_property(self):
         text = "Check $worn.under_lower.name."
         for part, replacement in [("under_lower", "genitals"), ("name", "cn_name_cap"),

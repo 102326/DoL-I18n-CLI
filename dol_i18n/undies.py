@@ -231,6 +231,27 @@ def inspect(cfg, under_lower, genitals, event):
                 widgets={s: w[0] for s, w in widgets.items()}, slots=slots)
 
 
+def _mixed_report(cases, summary, blocked):
+    """Keep the previous denominator, even when a row now needs review."""
+    flagged = {uid for ids in blocked.values() for uid in ids}
+    calls = Counter(name for item in cases for name in item["calls"])
+    split = [dict(name=name, count=n) for name, n in sorted(calls.items())]
+    prior = summary.get("lower_mixed")
+    require((prior is None and not cases) or
+            (isinstance(prior, dict) and prior.get("rows") == len(cases)
+             and prior.get("calls") == sum(calls.values()) and prior.get("by_macro") == split
+             and len({c["id"] for c in cases}) == len(cases)),
+            "BASELINE_MIXED", "混排目标或调用次数与原批次摘要不符", 3)
+    for item in cases:
+        item["flagged"] = item["id"] in flagged
+    cases.sort(key=lambda c: (not c["undies_calls"], len(c["calls"]), c["id"]))
+    return dict(rows=len(cases), calls=sum(calls.values()), by_macro=split,
+                undies_rows=sum(bool(c["undies_calls"]) for c in cases),
+                undies_calls=calls["undies"],
+                undies_without_other_macros=sum(set(c["calls"]) == {"undies"} for c in cases),
+                cases=cases)
+
+
 def baseline(folder):
     """Screen existing automatic decisions. No source access or new matching."""
     manifest = read_json(folder/"manifest.json")
@@ -252,13 +273,21 @@ def baseline(folder):
     names = Counter((u["kind"], u["name"]) for u in selected)
     checks = PassageChecks.from_units(selected)
     blocked = defaultdict(list)
-    reads, fields = [], 0
+    reads, fields, cases = [], 0, []
     automatic = total = inspected = 0
     for row in read_lines(folder/"rows.jsonl"):
         total += 1
         if row["decision"] != "auto":
             continue
         automatic += 1
+        if row.get("lower_name") == "fallback" or row.get("lower_calls"):
+            names_in_order = lower_names.calls(row["original"])
+            require(row.get("lower_name") == "fallback" and names_in_order == row.get("lower_calls", []),
+                    "BASELINE_MIXED", "混排目标的调用序列与原记录不符", 3)
+            if names_in_order:
+                left, _, _ = row["original"].partition(lower_names.NAME)
+                cases.append(dict(id=row["id"], line=row.get("line"), pos=row["pos"], calls=names_in_order,
+                                  before_read=len(lower_names.calls(left)), undies_calls=names_in_order.count("undies")))
         target = row["kind"], row["name"]
         if (target not in names and not row.get("lower_name")
                 and not (row["kind"] == "passage" and "$worn." in row["original"])
@@ -285,7 +314,8 @@ def baseline(folder):
     if reads and not fields:
         blocked["missing_provider"].extend(reads)
     return dict(mode="baseline_only", run=run, previous_auto=automatic, inspected=inspected,
-                flagged=sum(map(len, blocked.values())), by_reason=dict(blocked))
+                flagged=sum(map(len, blocked.values())), by_reason=dict(blocked),
+                mixed=_mixed_report(cases, summary, blocked))
 
 
 def describe(result):
@@ -294,7 +324,10 @@ def describe(result):
                  f'原自动项 {result["previous_auto"]}    相关项 {result["inspected"]}    需复查 {result["flagged"]}']
         for reason, ids in result["by_reason"].items():
             lines.append(f'  {reason}    {len(ids)}    首个目标 {ids[0]}')
-        lines.append("用 --json 查看全部待核 ID。未检查其他规则或运行时表现。")
+        mixed = result["mixed"]
+        lines.append(f'旧批次混排 {mixed["rows"]} 行、{mixed["calls"]} 次调用，'
+                     f'其中 undies {mixed["undies_rows"]} 行、{mixed["undies_calls"]} 次。')
+        lines.append("用 --json 查看待核 ID 和混排复测清单。未检查其他规则或运行时表现。")
         return "\n".join(lines)
     if result["mode"] == "table_hints":
         lines = ["旧包文件线索    新增字段记录 / 仅追加文本形式"]

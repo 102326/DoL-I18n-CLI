@@ -33,13 +33,20 @@ try {
     $picks = Import-Csv -LiteralPath $start.prepared.spot_check -Encoding UTF8
     if (@($picks | Where-Object { $_.original -eq 'Open' }).Count -ne 2) { throw 'Missing spot checks' }
     $pin = Invoke-NeutralCli verify -c $config --prepared
-    if (!$pin.package.probe -or $pin.package.entries -ne 44) { throw 'Wrong trial selected' }
+    if (!$pin.package.probe -or $pin.package.entries -ne 44 -or $pin.ordinary.probe -or
+        $pin.ordinary.verification -ne 'paired_content' -or
+        $pin.ordinary.dictionary_sha256 -ne $pin.package.dictionary_sha256) { throw 'Wrong trial selected' }
     $doctor = Invoke-NeutralCli doctor -c $config
     if ($doctor.refs -ne 50) { throw 'Old dictionary mismatch' }
     $analysis = Invoke-NeutralCli run -c $config
+    $comparison = Invoke-NeutralCli compare-runs $demo.folder $analysis.folder --limit 0
+    if ($comparison.references.total -ne 50 -or $comparison.references.unchanged_auto -ne 44 -or
+        $comparison.targets.lost -ne 0 -or $comparison.references.gained -ne 0 -or
+        $comparison.references.changed -ne 0) { throw 'Two equal inputs did not reconcile' }
+    Write-Output 'OK: verified both trial archives and compared 50 archived references'
     $baseline = Invoke-NeutralCli inspect-undies --baseline $analysis.folder
     $tables = Invoke-NeutralCli inspect-undies --mod "$work\old.mod.zip"
-    if ($baseline.previous_auto -ne 44 -or $baseline.flagged -ne 0 -or
+    if ($baseline.previous_auto -ne 44 -or $baseline.flagged -ne 0 -or $baseline.mixed.undies_rows -ne 0 -or
         $tables.mode -ne 'table_hints' -or $tables.automatic -or $tables.tables.Count -ne 0) {
         throw 'Read-only clothing check changed the neutral baseline'
     }

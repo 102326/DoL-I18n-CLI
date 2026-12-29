@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 from . import __version__
-from .common import (Problem, SCHEMA, dumps, hashfile, read_json, require, write_json)
+from .common import Problem, SCHEMA, dumps, require
 from .config import KEYS, project
 from .demo import demo
 from .pack import build, describe, verify_receipt
@@ -23,6 +23,7 @@ COMMANDS = {
     "run": "静态提取、对账和漏抓审计，可追加 --build",
     "extract": "生成或复用按文件及段落定位的提取记录",
     "compare": "生成变更分类、旧译去向和审核表",
+    "compare-runs": "只读比较同一输入的两份分析，核对旧记录与目标行的自动处理变化",
     "audit": "查看独立漏抓检查结果",
     "inspect-undies": "只读核对两个内层名称槽，省略两张表时仅列旧包中的脚本线索",
     "review": "查看本批审核进度，按需从旧批次生成只读建议",
@@ -57,6 +58,11 @@ def parser():
         global_options(sub, True)
         if name == "demo":
             sub.add_argument("directory", type=Path, nargs="?", default=Path("neutral-test"))
+            continue
+        if name == "compare-runs":
+            sub.add_argument("before", type=Path, help="原分析目录")
+            sub.add_argument("after", type=Path, help="新分析目录")
+            sub.add_argument("--limit", type=int, default=10, help="JSON 每类示例数，0 表示只看统计")
             continue
         if name == "inspect-undies":
             sub.add_argument("--mod", metavar="PATH", help="旧包路径。只列文件线索时可单独使用")
@@ -102,7 +108,7 @@ def parser():
         if name == "verify":
             packages = sub.add_mutually_exclusive_group(required=True)
             packages.add_argument("--package", type=Path, help="待验证的输出 ZIP")
-            packages.add_argument("--prepared", action="store_true", help="核对当前项目 prepare 生成的诊断包")
+            packages.add_argument("--prepared", action="store_true", help="核对当前项目的普通包和诊断包，回放诊断包")
             captures = sub.add_mutually_exclusive_group()
             captures.add_argument("--captures", type=Path, metavar="DIR",
                                   help="从指定目录核对本词典唯一一组原名下载，含冷热缓存检查")
@@ -119,6 +125,10 @@ def dispatch(args, event):
     name = args.command
     if name == "demo":
         return demo(args.directory, event)
+    if name == "compare-runs":
+        from .regression import compare_runs
+        require(not args.config, "ARGUMENT", "compare-runs 只读取两个分析目录，无需 -c")
+        return compare_runs(args.before, args.after, args.limit, event)
     if name == "init":
         return project(args, init=True)
     if name == "verify" and args.pair:
@@ -165,7 +175,11 @@ def dispatch(args, event):
     validation = name in ("validate", "review") or (name == "run" and args.review)
     need = ("rows","refs","units") if is_build or validation else (
         ("units",) if name == "verify" else ())
-    result, data = execute(cfg, args, event, need)
+    if name == "verify" and args.prepared:
+        from .prepare import prepared_inputs
+        result, data, args.package = prepared_inputs(cfg, args, event)
+    else:
+        result, data = execute(cfg, args, event, need)
     if is_build:
         event("build")
         result["build"] = build(cfg, args, result, data)
@@ -182,15 +196,18 @@ def dispatch(args, event):
                                             args.from_workspace, args.dry_run, units=data["units"])
     elif name == "verify":
         event("verify")
-        if args.prepared:
-            from .prepare import prepared_package
-            require(not args.receipt, "PREPARED_RECEIPT", "--prepared 自动核对试验包及其原清单")
-            args.package = prepared_package(cfg.output, result["run"])
         pkg, targets = describe(args.package, cfg.mod, data["units"])
         version = result["sources"]["new"]["version"]
         require(not version or pkg["game_dep"] == "="+version,
                 "WRONG_GAME", "包的 GameVersion 与新版输入不符", 4)
         pkg["receipt"] = verify_receipt(args.package, pkg, result["run"], cfg.mod, args.receipt)
+        if args.prepared:
+            ordinary = result["ordinary"]
+            require(pkg["probe"] and pkg["mod_version"] == ordinary["mod_version"]+"-probe"
+                    and pkg["dictionary_sha256"] == ordinary["dictionary_sha256"]
+                    and pkg["entries"] == ordinary["entries"] and pkg["receipt"] == "trial"
+                    and pkg["target_count"] == ordinary["target_count"],
+                    "PREPARED_RECEIPT", "诊断包与同批普通包不匹配", 4)
         if cfg.sample:
             require(pkg["receipt"] != "merged", "SAMPLE_TRIAL_ONLY",
                     "样本项目不能出具完整合并包的验收结论", 4)
@@ -199,36 +216,18 @@ def dispatch(args, event):
             from .observe import capture_pair
             args.runtime = capture_pair(args.captures, pkg)
             args.check_cache = True
-        if args.check_cache:
-            require(args.runtime and len(args.runtime) == 2, "CACHE_INPUT",
-                    "缓存核对需要恰好两份观测，可用 --pair cold.json hot.json")
-        if args.runtime:
-            from .observe import observe
-            observations = []
-            for path in args.runtime:
-                evidence = observe(path, pkg, targets)
-                if not args.dry_run:
-                    dest = cfg.output/"observations"/result["run"][:20]/(pkg["sha256"][:12]+"-"+hashfile(path)[:24]+".json")
-                    write_json(dest, dict(package=pkg, observation=evidence))
-                    evidence["record"] = str(dest)
-                require(evidence["passed"], "RUNTIME_MISMATCH", "运行时证据未通过，检查差异清单", 4,
-                        source=str(path), observation=evidence.get("record"), errors=evidence["errors"],
-                        phase=evidence["phase"], game=evidence["game"], expected_game=pkg["game_dep"],
-                        game_source=evidence["game_source"],
-                        loader=evidence["loader"], selected_from=evidence["source"],
-                        probe_errors=evidence["probe_errors"], entries=evidence["entries"],
-                        differences=evidence["differences"][:10])
-                observations.append(evidence)
-            if len(observations) == 1:
-                result["runtime"] = observations[0]
-            else:
-                from .observe import series
-                result["runtime"] = series(observations,args.check_cache)
+        if args.runtime or args.check_cache:
+            from .observe import verify_observations
+            result["runtime"] = verify_observations(args, cfg.output, result, targets)
     return result
 
 
 def human(name, result):
     print(f"dol-i18n {__version__}  ·  {name}")
+    if name == "compare-runs":
+        from .regression import describe
+        print(describe(result))
+        return
     if name == "inspect-undies":
         from .undies import describe
         print(describe(result))
@@ -290,6 +289,8 @@ def human(name, result):
             print("如需采用，请在本批审核副本用 approve 明确填写译文。")
     if "package" in result:
         pkg = result["package"]
+        if "ordinary" in result:
+            print("已核对普通包、配套诊断包及构建清单，两包共用同一份字典。")
         print(f"静态回放通过  {pkg['mod_version']}  {pkg['entries']} 条  清单 {pkg['receipt']}")
         if "runtime" not in result:
             print("未提供浏览器观测，尚未验证加载。")
@@ -307,6 +308,12 @@ def human(name, result):
         for capture in captures:
             if "record" in capture:
                 print("观测记录", capture["record"])
+        if runtime.get("checked_cache"):
+            print("已核对两次加载环境、采集顺序及冷启动 miss → 热启动 hit。")
+            if "record" in runtime:
+                print("联合记录", runtime["record"])
+        elif len(captures) > 1:
+            print("仅逐份核对替换，未验收冷热顺序。环境变化字段", dumps(runtime["changed"]))
         print("还需在界面核对译文和实际操作，并确认回退。")
     if "build" in result:
         b = result["build"]
@@ -327,7 +334,7 @@ def human(name, result):
             print("未提供新版编译 HTML，当前只做静态分析。构建前需在配置中填写 new_host。")
         elif summary["review_reasons"].get("sample_old_unverified"):
             print("缺少旧版编译 HTML，旧译只作候选。请核对抽样表，或在配置中补充 old_host。")
-    if not result["persisted"]:
+    if not result["persisted"] and "ordinary" not in result:
         print("预览完成，未写入。")
 
 
