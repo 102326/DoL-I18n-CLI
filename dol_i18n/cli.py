@@ -271,6 +271,8 @@ def human(name, result):
     if pronouns and (pronouns["omission_rows"] or pronouns["output_rows"]):
         print(f"人物指代  正文省略 {pronouns['omission_rows']} 条  输出文案 {pronouns['output_rows']} 条"
               "（已计入自动继承）")
+    if pronouns and pronouns.get("description_rows"):
+        print(f"人物描述  显示改写 {pronouns['description_rows']} 条（已计入改写，未覆盖原始描述）")
     for label, key in [("变更","changes"),("审计","audit"),("提示","warnings")]:
         if summary[key]:
             print(label, dumps(summary[key]))

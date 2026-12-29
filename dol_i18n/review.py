@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 
 from .common import (Problem, read_lines, require, safe_cell, utf16, write_csv,
                      write_lines)
-from . import lower_names
+from . import descriptions, lower_names, pronouns
 from .matching import account
 from .validation import PassageChecks
 
@@ -159,8 +159,9 @@ def apply(run, rows, refs, path, checks):
 
 def finalize(run, rows, refs, path=None, *, units, history=False):
     roles = set()
-    if not history and any(r.get("lower_name") for r in rows):
+    if not history:
         units = list(units)
+    if not history and any(r.get("lower_name") for r in rows):
         lower = lower_names.Context(units)
     checks = PassageChecks.from_units(units)
     retired = apply(run, rows, refs, path, checks)
@@ -170,6 +171,14 @@ def finalize(run, rows, refs, path=None, *, units, history=False):
             # Suggestions only use explicit old approvals. An unrelated auto
             # decision from a superseded rule set must not block that import.
             errors = [] if history and r["decision"] == "auto" else checks.check(r, r["translation"])
+            if not history and r.get("person_description"):
+                entries = ((s["pos"], s["original"], s["translation"]) for s in rows
+                           if s["kind"] == "passage" and s["name"] == pronouns.WIDGETS)
+                require(r["kind"] == "passage" and r["name"] == pronouns.WIDGETS and r["decision"] == "auto"
+                        and descriptions.allows(r["pos"], r["original"], r["translation"], errors,
+                                                entries, units, checks.person_labels),
+                        "TRANSLATION_INVALID", "人物描述缺少匹配的宿主、称呼或显示表达式", 3)
+                errors = []
             if not history and r.get("lower_name"):
                 role = lower_names.shape(r["kind"], r["name"], r["original"], r["translation"], errors, pos=r["pos"])
                 require(role == r["lower_name"] and r["decision"] == "auto"

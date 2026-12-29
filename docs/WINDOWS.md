@@ -4,6 +4,22 @@
 
 接续上次实测请先看 [2026-12-29 晚间交接](WINDOWS-HANDOFF-2026-12-29.md)。其中列出了当日进展、优先检查项和本机记录模板。
 
+## 复查人物描述
+
+准备两版源码、对应的原始 HTML 和旧汉化包。把下面的示例路径换成实际路径。用两个不同的新配置目录运行，避免误用旧输出。
+
+~~~powershell
+$inputs = @('--old', '.\inputs\old', '--new', '.\inputs\new',
+            '--old-host', '.\inputs\old.html', '--new-host', '.\inputs\new.html',
+            '--mod', '.\inputs\old.mod.zip', '--file', 'base-system/text.twee')
+.\dol-i18n.cmd prepare -c .\work\one\pair.json @inputs
+.\dol-i18n.cmd prepare -c .\work\two\pair.json @inputs --file 'base-combat/npc-generation.twee'
+.\dol-i18n.cmd verify -c .\work\one\pair.json --prepared
+.\dol-i18n.cmd verify -c .\work\two\pair.json --prepared
+~~~
+
+本次固定输入中，只选第一个文件时 `summary.pronouns.description_rows` 为 0。加入生成文件后为 1。对照 `rows.jsonl`，`person` 的 UTF-16 位置 57315 获得改写，`monk` 的位置 149790 仍留审。两份选样都完成离线双包回放，选样范围不同，不能拿两份总数算继承收益。完整试装另见[匿名人物描述](WINDOWS-HANDOFF-2026-12-29.md#匿名人物描述)。
+
 ## 分槽检查
 
 本节的分槽功能从 `scope.3` 起可用。在 [dev 源码](https://github.com/102326/DoL-I18n-CLI/tree/dev) 中含 `dol-i18n.cmd` 的目录用 PowerShell 执行。复查旧批次无需重新跑完整 `run`。

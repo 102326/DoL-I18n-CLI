@@ -5,7 +5,7 @@ from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 
-from . import branches, lower_names, pronouns
+from . import branches, descriptions, lower_names, pronouns
 from .common import dumps, sha, require, utf16
 from .sources import codepoint
 from .validation import PassageChecks
@@ -266,7 +266,48 @@ def _assign_inner(slot, matches, fields, used):
             return
 
 
-def _resolve_repeats(old, new, results, links, used, inner):
+def _project_description(old, new, results, links, used, matches):
+    """Use the four old arrays as evidence only. Do not select any of their writes."""
+    if ({r["pos"] for r, _, _ in matches} != {descriptions.PERSON, descriptions.MONK}
+            or any(s["filename"] != "text.twee" or sha(s["translation"]) != descriptions.OLD_LOOKUP_SHA
+                   for _, _, s in matches)
+            or not all(descriptions.supported(map(vars, index.corpus.units)) for index in (old, new))):
+        return
+    selected = ((r["pos"], r["original"], r["translation"]) for r in results
+                if r["name"] == pronouns.WIDGETS and r["kind"] == "passage" and r["decision"] == "auto")
+    if not descriptions.paired(selected):
+        return
+    tables, evidence = [], []
+    for r in results:
+        if (r["name"] != descriptions.GENERATION or r["kind"] != "passage"
+                or not r["original"].startswith("<<set $_desc to ")):
+            continue
+        sources = links.get(r["old_id"], ())
+        if (r["state"] != "same" or r["origin"] != "primary" or len(sources) != 1
+                or r["issues"] != ["delimiter", "line_break", "macro", "variable"]):
+            return
+        prior = old.by_id[r["old_id"]]
+        ref, = sources
+        if (prior["origin"] != "primary" or prior["pos"] != r["pos"] or ref.get("new_id") != r["id"]
+                or ref["source"] != "mod" or ref["format"] != "typeB" or ref["reason"]
+                or ref["filename"] != "npc-generation.twee" or ref["raw"].get("js") or ref["raw"].get("css")
+                or r["refs"] != [ref["id"]] or ref.get("old_host_pos", ref["pos"]) != r["pos"]):
+            return
+        tables.append((r["pos"], r["original"], ref["translation"]))
+        evidence.append(ref["id"])
+    value = descriptions.project(tables)
+    if value:
+        for row, prior, ref in matches:
+            if row["pos"] == descriptions.PERSON:
+                row.update(state="same", issues=[], decision="auto", translation=value,
+                           refs=[ref["id"]], old_id=prior["id"], person_description=evidence)
+                ref["new_id"] = row["id"]
+                used.add(prior["id"])
+                return
+
+
+def _resolve_repeats(old, new, results, links, used, inner, person_labels):
+    prefix = []
     repeats = defaultdict(list)
     occupied = defaultdict(list)
     for row in results:
@@ -285,6 +326,10 @@ def _resolve_repeats(old, new, results, links, used, inner):
         if len(units) != 1 or (kind == "js" and name in unverified):
             continue
         previous = old.by_target.get((kind, name, text), ())
+        if person_labels and target == ("passage", pronouns.WIDGETS) and text == descriptions.PREFIX:
+            prefix = _repeat_matches(previous, group, links, used, units[0], occupied.get(target, ()),
+                                     expected=("ambiguous", "macro", "variable"))
+            continue
         # Prove the whole group, then adapt *only* the reviewed occurrence.
         # Its siblings have the same source and translation but other callers.
         slot = lower_names.ASSIGNMENTS.get(text) if target == ("passage", pronouns.WIDGETS) else None
@@ -302,6 +347,9 @@ def _resolve_repeats(old, new, results, links, used, inner):
                        refs=[ref["id"]], old_id=prior["id"], repeat_count=len(group))
             ref["new_id"] = row["id"]
             used.add(prior["id"])
+    # Prefix admissibility depends on the suffix pairs, regardless of extraction order.
+    if prefix:
+        _project_description(old, new, results, links, used, prefix)
 
 
 def _lower_candidates(old, new, results, refs):
@@ -510,7 +558,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
         results.append(result)
     if trusted_version and has_old:
         fields, reads, inner = _lower_candidates(old, new, results, refs)
-        _resolve_repeats(old, new, results, links, used, inner)
+        _resolve_repeats(old, new, results, links, used, inner, old_person and checks.person_labels)
         for row, issues in fields:
             if row["decision"] == "auto":
                 row["lower_name"] = "field"

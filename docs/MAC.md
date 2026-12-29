@@ -52,3 +52,5 @@ node tests/undies.cjs
 **Windows 已接续到 `scope.3`。** [分槽实测](WINDOWS-HANDOFF-2026-12-29.md)已核对两槽的初始化、读取和缺失回退。Mac 按页首步骤核对 `origin/dev` 后再接续，避免在 `scope.2` 上重复实现。新用例在 `test_undies.py`，已包含重复赋值挪位、跨槽、单表漂移和普通包脱离宿主的反例。
 
 **`scope.4` 已验证称呼。** [人物对照](WINDOWS-HANDOFF-2026-12-29.md#人物称呼)已分开核对显示、选人、首次介绍和缓存读取。Mac 用 `python3 -B -m unittest discover -s tests -p test_pronouns.py -v` 验证中性反例。重点看同一原文缺一处、分支互换、同名覆盖和脱离宿主的检查。真实游戏和汉化包留在个人 Windows。
+
+**`scope.5` 已验证匿名描述。** 快进接续 `origin/dev` 后运行 `python3 -B -m unittest discover -s tests -p test_descriptions.py -v`。有 Node 时包含中性 JS 显示模拟。缺表、错位、同译冲突、配套称呼缺失和 `monk` 误用各有反例。下一步可在中性用例中比较随机选择前后的调用次数与临时输出。见[实际覆盖与未测项](WINDOWS-HANDOFF-2026-12-29.md#匿名人物描述)。

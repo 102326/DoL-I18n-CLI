@@ -8,7 +8,7 @@ from pkgutil import get_data
 import re
 import zipfile
 
-from . import lower_names, pronouns
+from . import descriptions, lower_names, pronouns
 from .common import (OUTPUT, STORY, atomic, dumps, hashfile, members, read_json,
                      require, sha, utf16, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, typeb
@@ -110,6 +110,12 @@ def replay(payload, units=None):
                 errors = check_script(key[1], pos, original, item["t"], keys)
             else:
                 errors = check(original, item["t"], key[0])
+            if errors and key == ("passage", pronouns.WIDGETS) and original == descriptions.PREFIX:
+                items = ((e["pos"], e["f"], e["t"]) for e in entries)
+                hosts = None if body is None else lookup[("passage", descriptions.GENERATION)]
+                if descriptions.allows(pos, original, item["t"], errors, items, hosts, person_labels):
+                    errors = []
+                    deferred += int(body is None)
             if errors:
                 role = lower_names.shape(*key, original, item["t"], errors, pos=pos)
                 if role and (body is None or lower.allows(role, key[1], pos, original)):

@@ -47,7 +47,7 @@ def snapshot(cfg):
     # Names matter for a single-file dictionary or source, not just bytes.
     names = {k: getattr(cfg, k).name for k in files if getattr(cfg, k).is_file()}
     rule_files = ("extractors/base", "extractors/javascript", "extractors/twee",
-                  "extractors/rules", "extractors/__init__", "audit", "branches", "macros", "pronouns", "sources",
+                  "extractors/rules", "extractors/__init__", "audit", "branches", "descriptions", "macros", "pronouns", "sources",
                   "lower_names", "matching", "dictionary", "validation", "review", "sampling", "diffs", "pipeline", "common")
     rule_hash = sha("".join(sha(get_data("dol_i18n", name+".py")) for name in rule_files))
     state = dict(schema=SCHEMA, version=__version__, rules=RULES, rule_sha256=rule_hash, inputs=files,
@@ -187,6 +187,8 @@ def analyze(cfg, state, event):
                                     by_macro=[dict(name=n, count=c) for n, c in sorted(calls.items())]),
                    pronouns=dict(omission_rows=sum("omitted" in p for p in recognized),
                                  output_rows=sum("output" in p for p in recognized),
+                                 description_rows=sum(bool(r.get("person_description")) for r in rows
+                                                      if r["decision"] == "auto"),
                                  omitted=dict(Counter(k for p in recognized for k in p.get("omitted", ())))),
                    changes=dict(Counter(r["state"] for r in rows)),
                    origins=dict(Counter(r["origin"] for r in rows)),
