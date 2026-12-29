@@ -23,6 +23,7 @@ git log --oneline --left-right origin/dev...HEAD
 
 ```sh
 python3 --version
+python3 -B -m unittest discover -s tests -p 'test_assist.py' -v
 python3 -B -m unittest discover -s tests -p 'test_history.py' -v
 python3 -B -m unittest discover -s tests -p 'test_lower_names.py' -v
 python3 -B -m unittest discover -s tests -p 'test_undies.py' -v
@@ -33,6 +34,8 @@ node tests/undies.cjs
 ```
 
 `test_history.py` 覆盖[增量审核](INCREMENTAL.md)、历史表、标题展开和输入变化拒绝。另有服装名称、内层槽位、规则变化、试装与诊断观测。符号链接测试会尝试创建临时链接，CLI 应以 `LINK_INPUT` 拒绝链接输入。无法创建链接时记录跳过原因。完整回归用 `python3 -B -m unittest discover -s tests -v`。JS 模拟已包含在内层槽位测试中，单独执行可读到组合数。
+
+`test_assist.py` 用中性数据验证[分批翻译](ASSIST.md)，包括标题和编号、脚本边界、审核决定续接及只读复查。此测试不需要 Windows 的审核表或游戏文件。
 
 ## 本轮结果与剩余边界
 

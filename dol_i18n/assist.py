@@ -1,0 +1,245 @@
+"""Offline work queues and advisory checks over one already validated run."""
+from __future__ import annotations
+
+import csv
+import re
+from collections import Counter, defaultdict
+
+from .common import dumps, hashfile, require, safe_cell, sha
+from .focus import LATIN, boundaries, display_rows, select, visible
+from .labels import caption, outside_label, project, protected, title
+from .review import FIELDS, decisions, template
+from .validation import PassageChecks
+
+PLAIN = re.compile(r"[A-Za-z][A-Za-z '.,:;!?-]{4,119}")
+DISPLAY = ("memory", "candidate", "write", "repair")
+MODES = ("display", "labels", "slots", *DISPLAY, "check", "logic", "script", "blocked", "qa")
+COLUMNS = ("queue", "display_text", "action", "translation", "suggested_action", "suggestion", "reference_text",
+           "protected_text", "basis", "link_label", "candidate_errors", "source_id", "source", "examples",
+           *(k for k in FIELDS if k not in ("action", "translation")))
+
+
+def _key(row):
+    label = caption(row)
+    return ("label", label) if label else ("line", row["original"])
+
+
+def _near(key):
+    kind, text = key
+    if PLAIN.fullmatch(text):
+        return kind, " ".join(text.lower().split()).rstrip(" .?!,;:")
+    return None
+
+
+def _memory(rows, wanted, guarded):
+    """Keep translation variants separate, regardless of their frequency."""
+    if not wanted:
+        return {}, {}
+    nearby = {x for key in wanted if (x := _near(key))}
+    exact, similar = defaultdict(dict), defaultdict(dict)
+    for row in rows:
+        if row["kind"] != "passage" or row["decision"] not in ("auto", "approved") or row["id"] in guarded:
+            continue
+        key = _key(row)
+        near = _near(key)
+        if key not in wanted and near not in nearby:
+            continue
+        value = row["translation"]
+        if key[0] == "label":
+            value = title(value)
+        if not value or value == key[1]:
+            continue
+        if key in wanted:
+            exact[key].setdefault(value, []).append(row)
+        if near in nearby:
+            similar[near].setdefault(value, []).append(row)
+    return exact, similar
+
+
+def _where(row):
+    return f"{row['decision']} {row['path']}:{row['line']} [{row['name']}]"
+
+
+def _closest(sources, row):
+    return min(sources, key=lambda s: (s["path"] != row["path"], s["name"] != row["name"],
+                                       s["decision"] != "approved", abs(s["line"] - row["line"])))
+
+
+def _examples(options, row):
+    # Include a traceable occurrence, not just a decontextualised word list.
+    return " | ".join(f"{_key(r)[1][:85]} → {v[:85]} ({_where(r)})"
+                      for v, sources in list(options.items())[:2] for r in [_closest(sources, row)])
+
+
+def _suggest(row, key, refs, memory, checks):
+    exact, similar = memory
+    options = exact.get(key, {})
+    result = dict(queue="write", link_label=key[1] if key[0] == "label" else "")
+    if len(options) > 1:
+        result.update(queue="repair", basis="variants", examples=_examples(options, row))
+    candidates = row["candidates"]
+    if candidates:
+        result["queue"] = "repair"
+        if len(candidates) != 1:
+            result.update(basis="conflict", candidate_errors="translation_conflict")
+            return result
+        value = candidates[0]
+        errors = checks.check(row, value)
+        result["candidate_errors"] = ",".join(errors)
+        ref = refs[row["refs"][0]] if len(row["refs"]) == 1 else None
+        if (not ref or ref["reason"] or not row["old_id"] or ref.get("old_id") != row["old_id"]
+                or ref.get("new_id") != row["id"] or ref["original"] != row["original"]
+                or ref["translation"] != value or any(i.startswith(("old_", "sample_")) for i in row["issues"])):
+            result["basis"] = "unbound"
+            return result
+        result.update(source_id=ref["id"], source=ref["source"])
+        if options and (title(value) if key[0] == "label" else value) not in options:
+            result["examples"] = _examples(options, row)
+        if not errors:
+            result.update(queue="candidate", basis="old_exact", suggestion=value, suggested_action="accept")
+            return result
+        result["reference_text"] = visible(value, row["name"])[0]
+        # Never salvage a callback, destination or other argument. Disclose
+        # the whole-row failure even if this one caption can be transplanted.
+        if key[0] == "label" and ref["source"] == "mod" and ref["format"] == "typeB":
+            short = title(value)
+            rebuilt = project(row["original"], short)
+            if rebuilt and safe_cell(short) == short and not checks.check(row, rebuilt):
+                if outside_label(row["original"], value):
+                    result.update(basis="partial_label")
+                else:
+                    result.update(queue="memory", basis="old_label", suggestion=short, suggested_action="label")
+                return result
+        result["basis"] = "invalid"
+        if options:
+            result["examples"] = _examples(options, row)
+        return result
+    if len(options) == 1:
+        value, sources = next(iter(options.items()))
+        source = _closest(sources, row)
+        whole = project(row["original"], value) if key[0] == "label" else value
+        if whole and safe_cell(value) == value and not checks.check(row, whole):
+            result.update(queue="memory", basis=key[0], suggestion=value, source_id=source["id"],
+                          source=_where(source), suggested_action="label" if key[0] == "label" else "approve")
+        else:
+            result.update(queue="repair", basis="incompatible", examples=_examples(options, row))
+    elif not options and (matches := similar.get(_near(key))):
+        result.update(basis="near", examples=_examples(matches, row))
+    return result
+
+
+def _save(output, run, mode, digest, fields, rows, stats):
+    key = sha(dumps([mode, digest, fields, rows]))[:16]
+    path = output / "review" / f"{run[:20]}-assist-{mode}-{key}.csv"
+    stats["csv"] = str(path)
+    try:
+        stream = path.open("x", encoding="utf-8-sig", newline="")
+    except FileExistsError:
+        require(path.is_file(), "ASSIST_PATH", "辅助表路径不是文件")
+        stats["file_status"] = "preserved"
+        return
+    with stream:
+        writer = csv.writer(stream)
+        writer.writerow(fields)
+        for row in rows:
+            writer.writerow(safe_cell(str(row.get(k, ""))) for k in fields)
+    stats["file_status"] = "created"
+
+
+def _quality(output, run, rows, chosen, digest, dry_run, guarded):
+    approved = [r for r in chosen if r["decision"] == "approved"]
+    targets = [r for r in approved if r["kind"] == "passage" and r["id"] not in guarded]
+    exact, _ = _memory(rows, {_key(r) for r in targets}, guarded)
+    lines = []
+    counts = Counter()
+    for row in targets:
+        text, dynamic = visible(row["translation"], row["name"])
+        variants = exact.get(_key(row), {})
+        flags = []
+        if dynamic:
+            flags.append("dynamic")
+        if LATIN.search(text):
+            flags.append("latin")
+        if len(variants) > 1:
+            flags.append("variants")
+        if (caption(row) and len(row["candidates"]) == 1
+                and outside_label(row["original"], row["candidates"][0])
+                and project(row["original"], title(row["translation"])) == row["translation"]):
+            flags.append("outside_label")
+        if flags:
+            counts.update(flags)
+            lines.append(dict(id=row["id"], flags=",".join(flags), display_text=text,
+                              expressions=" | ".join(dynamic), path=row["path"], name=row["name"],
+                              line=row["line"], original=row["original"], translation=row["translation"],
+                              examples=_examples(variants, row) if len(variants) > 1 else "",
+                              old_candidate=row["candidates"][0] if "outside_label" in flags else ""))
+    qa = dict(checked=len(targets), other_approved=len(approved)-len(targets),
+              flagged=len(lines), flags=dict(counts))
+    if lines and not dry_run:
+        _save(output, run, "qa", digest, list(lines[0]), lines, qa)
+    return qa
+
+
+def _carried(run, data, path, digest):
+    if not path:
+        return []
+    actions = {d["id"]: (d["action"].strip().lower(), d.get("translation", ""))
+               for d in decisions(path) if d.get("action", "").strip()}
+    require(hashfile(path) == digest, "REVIEW_CHANGED", "接续期间审核表发生变化", 3)
+    # Rebuild the original preview even for compact JSONL input. Do not
+    # propagate edited suggestion columns or blank rows into the next batch.
+    chosen = [r for r in data["rows"] if r["id"] in actions]
+    refs = [r for r in data["refs"] if r["id"] in actions]
+    items = list(template(run, chosen, refs, (dict(status="unresolved", destination="") for _ in refs)))
+    require(len(items) == len(actions), "ASSIST_INPUT", "无法保留全部已审核操作", 3)
+    for item in items:
+        action, value = actions[item["id"]]
+        require(safe_cell(value) == value, "ASSIST_CELL",
+                f"{item['id']} 已批准译文不宜转入电子表格，请保留原表", 3)
+        item.update(action=action, translation=value, queue="carried")
+    return items
+
+
+def assist(output, run, data, args, digest):
+    rows = data["rows"]
+    chosen, outside, _ = select(rows, args.focus, data.get("old"))
+    guarded = boundaries(rows, data["units"])
+    stats = dict(mode=args.assist, source_sha256=digest, outside_pending=outside)
+    if args.assist == "qa":
+        require(hashfile(args.review) == digest, "REVIEW_CHANGED", "复查期间审核表发生变化", 3)
+        stats["qa"] = _quality(output, run, rows, chosen, digest, args.dry_run, guarded)
+        return stats
+
+    carried = _carried(run, data, args.review, digest)
+    pending = [r for r in chosen if r["decision"] == "review"]
+    buckets, work = display_rows(pending, data["units"], guarded)
+    memory = _memory(rows, {_key(row) for row in pending if row["id"] in work}, guarded)
+    refs = {r["id"]: r for r in data["refs"]}
+    checks = PassageChecks.from_units(data["units"])
+    choices = defaultdict(list)
+    bases = Counter()
+    for row in pending:
+        uid = row["id"]
+        if uid in work:
+            meta = _suggest(row, _key(row), refs, memory, checks)
+            meta["display_text"] = work[uid]
+            meta["protected_text"] = protected(row["original"])
+            if meta.get("basis"):
+                bases[meta["basis"]] += 1
+        else:
+            meta = dict(queue=buckets[uid])
+        choices[meta["queue"]].append((row, meta))
+    queues = {k:len(v) for k, v in choices.items()}
+    modes = DISPLAY if args.assist in ("display", "labels", "slots") else (args.assist,)
+    eligible = [(row, meta) for mode in modes for row, meta in choices[mode]
+                if (args.assist != "labels" or meta.get("link_label"))
+                and (args.assist != "slots" or meta.get("protected_text"))]
+    batch = eligible[:args.limit or 50]
+    stats.update(queues=queues, bases=dict(bases), eligible=len(eligible),
+                 shown=len(batch), carried=len(carried),
+                 repair_references=sum(bool(m.get("reference_text")) for _, m in choices["repair"]),
+                 protected={k:sum(bool(m["protected_text"]) for _, m in choices[k]) for k in DISPLAY})
+    if batch and not args.dry_run:
+        items = [dict(next(template(run, [row], (), ())), **meta) for row, meta in batch]
+        _save(output, run, args.assist, digest, COLUMNS, items + carried, stats)
+    return stats

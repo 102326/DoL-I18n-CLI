@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import csv
 import re
+from bisect import bisect_right
 from collections import Counter, defaultdict
 
 from .common import dumps, require, safe_cell, safe_name, sha
-from .labels import caption
-from .macros import MACRO, MacroContext, display_spans
+from .audit import COMMENT
+from .macros import LINK, MACRO, MacroContext, display_spans, link_label
 from .matching import identity
 from .review import FIELDS, HARD, template
 from .sources import astrals, codepoint
+from .validation import FORMAT, TAG, VARIABLE
 
 # A preset, never a source path (all supported paths have an extension).
 CHANGES = ("changes", 1, None)
@@ -72,6 +74,87 @@ def _hints(rows, units):
     return hints
 
 
+LATIN = re.compile(r"[A-Za-z]{2,}")
+OUTPUT = re.compile(r"\s*(?:print|[aA]|=|-)\s+.*[$_][a-zA-Z_]", re.S)
+SHELL = re.compile(
+    rf"{COMMENT.pattern}|(?P<code><<(?P<widget>script|twinescript|compute)\b.*?>>.*?(?:<</(?P=widget)>>|\Z)"
+    rf"|<script\b.*?>.*?(?:</script\s*>|\Z))|(?<!<){TAG.pattern}", re.I | re.S)
+
+
+def boundaries(rows, units):
+    """TypeB offsets are UTF-16. A line may be inside a script or a split tag."""
+    by_name = defaultdict(list)
+    for row in rows:
+        if row["kind"] == "passage":
+            by_name[row["name"]].append(row)
+    guarded = {}
+    for unit in units:
+        if unit["kind"] != "passage" or unit["name"] not in by_name:
+            continue
+        body = unit["body"]
+        spans = [m for m in SHELL.finditer(body) if m["code"] or "\n" in m[0]]
+        if not spans:
+            continue
+        extra, ends = astrals(body), [m.end() for m in spans]
+        for row in by_name[unit["name"]]:
+            start = codepoint(extra, row["pos"])
+            i = bisect_right(ends, start)
+            if i < len(spans) and spans[i].start() < start + len(row["original"]):
+                guarded[row["id"]] = "script" if spans[i]["code"] else "check"
+    return guarded
+
+
+def visible(text, name):
+    """Approximate visible fragments, never evaluate macros, link targets or expressions."""
+    dynamic = []
+
+    def macro(m):
+        body = m[1]
+        spans = display_spans(body, passage=name)
+        # A flag choosing two translated literals is not itself rendered.
+        if OUTPUT.match(body) and (not spans or re.search(r"\+\s*[$_]|[$_][\w.]*\s*\+", body)):
+            dynamic.append(m[0])
+        return " " + " ".join(body[a:b] for a, b in spans) + " "
+
+    def label(m):
+        span = link_label(m[1])
+        return m[1][slice(*span)] if span else " "
+
+    text = MACRO.sub(macro, COMMENT.sub(" ", text))
+    text = LINK.sub(label, MACRO.sub(" ", text))
+    text = TAG.sub(" ", text)
+    if "<<" in text or ">>" in text or "[[" in text or "]]" in text:
+        return "", dynamic
+    text = FORMAT.sub(" ", text)
+    dynamic.extend(VARIABLE.findall(text))
+    text = VARIABLE.sub(" ", text)
+    text = re.sub(r"@@[^;\s]*;|&(?:#\d+|\w+);", " ", text)
+    return " ".join(text.split()), dynamic
+
+
+def display_rows(rows, units, guarded):
+    """Check the same context at export and when expanding protected prose."""
+    hints = _hints(rows, units)
+    buckets, work = {}, {}
+    for row in rows:
+        uid = row["id"]
+        if HARD.intersection(row["issues"]):
+            buckets[uid] = "blocked"
+        elif uid in guarded:
+            buckets[uid] = guarded[uid]
+        elif row["kind"] != "passage":
+            buckets[uid] = "script"
+        elif hints[uid] in ("check", "logic"):
+            buckets[uid] = hints[uid]
+        else:
+            text, _ = visible(row["original"], row["name"])
+            if LATIN.search(text) and not re.fullmatch(r"\d+(?:\.\d+)?(?:px|pt|em|rem|ms)", text):
+                work[uid] = text
+            else:
+                buckets[uid] = "check"
+    return buckets, work
+
+
 def _delta(rows, old):
     """Count occurrence groups before filtering. A repeated addition has no safe winner."""
     counts = Counter(identity(r) for r in old)
@@ -89,7 +172,9 @@ def _delta(rows, old):
     return result
 
 
-def focus(output, run, rows, selectors, *, export, old=None, units=(), draft=None):
+def select(rows, selectors, old=None):
+    if not selectors:
+        return rows, 0, None
     delta = _delta(rows, old) if CHANGES in selectors else None
     by_path = defaultdict(set)
     selectors = [s for s in selectors if s != CHANGES]
@@ -111,13 +196,18 @@ def focus(output, run, rows, selectors, *, export, old=None, units=(), draft=Non
             outside += 1
     require(not missing, "FOCUS_EMPTY", "部分范围没有提取到新版目标，请核对路径和行号",
             missing=[list(item) for item in selectors if item in missing])
+    return chosen, outside, delta
 
+
+def focus(output, run, rows, selectors, *, export, old=None, units=(), draft=None):
+    chosen, outside, delta = select(rows, selectors, old)
     pending = [r for r in chosen if r["decision"] == "review"]
     hints = _hints(pending, units)
     stats = dict(decisions=dict(Counter(r["decision"] for r in chosen)),
                  hints=dict(Counter(hints.values())), outside_pending=outside)
     prefix = ["hint"]
     if delta is not None:
+        from .labels import caption
         prefix += ["change", "old_count", "new_count", "seen_in_old", "link_label"]
         labels = {r["id"]:label for r in pending if hints[r["id"]] == "mixed" and (label := caption(r))}
         stats["link_labels"] = dict(rows=len(labels), distinct=len(set(labels.values())))

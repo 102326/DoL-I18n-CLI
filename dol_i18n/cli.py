@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 from . import __version__
-from .common import Problem, SCHEMA, dumps, require
+from .common import Problem, SCHEMA, dumps, hashfile, require
 from .config import KEYS, project
 from .demo import demo
 from .focus import CHANGES, focus, selector
@@ -27,7 +27,7 @@ COMMANDS = {
     "compare-runs": "只读比较同一输入的两份分析，核对旧记录与目标行的自动处理变化",
     "audit": "查看独立漏抓检查结果",
     "inspect-undies": "只读核对两个内层名称槽，省略两张表时仅列旧包中的脚本线索",
-    "review": "筛选增量、复用已审内容、展开链接标题或查看审核进度",
+    "review": "筛选增量、接续翻译、展开标题或编号正文、查看审核进度",
     "validate": "校验审核决定和待合并译文",
     "build": "换壳并重新读取校验，可追加 --trial 或 --probe",
     "verify": "检查已有包，可对照浏览器诊断 JSON",
@@ -94,6 +94,10 @@ def parser():
             reviews.add_argument("--review", type=Path, help="指定审核表 CSV/JSONL")
             sub.set_defaults(trial=True, probe=True)
         if name == "review":
+            from .assist import MODES
+            sub.add_argument("--assist", nargs="?", const="display", choices=MODES,
+                             help="按显示内容分批。可用 --review 接续本批决定，qa 只复查已批准译文")
+            sub.add_argument("--limit", type=int, help="辅助表新增行数，默认 50，不截断已确认决定")
             sub.add_argument("--focus", action="append", type=selector, metavar="changes|PATH[:FIRST[-LAST]]",
                              help="changes 查新增、改写、移动和重复增量。可重复指定新版文件或行段取并集")
             sub.add_argument("--reuse-exact", type=Path,
@@ -101,8 +105,8 @@ def parser():
             sub.add_argument("--from-review", type=Path, help="已人工确认的旧批次 CSV/JSONL，仅生成建议")
             sub.add_argument("--from-workspace", type=Path, help="旧审核表对应的输出目录，内含 runs")
             current = sub.add_mutually_exclusive_group()
-            current.add_argument("--expand-labels", type=Path, metavar="CSV",
-                                 help="仅展开 action=label 的链接标题。校验整表后另存可导入副本")
+            current.add_argument("--expand-sheet", "--expand-labels", dest="expand_labels", type=Path, metavar="CSV",
+                                 help="按新版展开 label 标题或 slots 编号。校验整表后另存可导入副本")
             current.add_argument("--pilot", action="store_true", help="检查当前批次抽样表的进度")
             current.add_argument("--review", type=Path, help="显式导入本批审核表 CSV/JSONL")
         if name in ("run", "build", "validate"):
@@ -177,8 +181,13 @@ def dispatch(args, event):
         require(args.build or not (args.trial or args.probe), "BUILD_FLAG", "--trial/--probe 需搭配 --build")
     is_build = name == "build" or (name == "run" and args.build)
     if name == "review":
+        require(args.limit is None or (args.assist and args.assist != "qa" and args.limit > 0),
+                "ASSIST_INPUT", "--limit 需搭配非 qa 的 --assist，且大于零")
+        require(not args.assist or not (args.expand_labels or args.pilot or args.reuse_exact or args.from_review),
+                "ASSIST_INPUT", "--assist 只接续 --review 本批决定，标题和编号请先展开")
+        require(args.assist != "qa" or args.review, "ASSIST_INPUT", "qa 需要 --review 指定本批审核表")
         require(not args.expand_labels or not (args.focus or args.reuse_exact or args.from_review),
-                "LABEL_INPUT", "--expand-labels 请单独传入编辑过的增量 CSV")
+                "LABEL_INPUT", "--expand-sheet 请单独传入编辑过的审核 CSV")
         require(not args.from_workspace or args.from_review or args.reuse_exact, "HISTORY_INPUT",
                 "--from-workspace 需搭配 --from-review 或 --reuse-exact")
         require(not args.reuse_exact or (args.focus and not (args.from_review or args.review or args.pilot)),
@@ -207,9 +216,14 @@ def dispatch(args, event):
         if name == "review" and args.pilot:
             from .prepare import pilot_path
             args.review = pilot_path(cfg.output, result["run"])
+        assisting = name == "review" and args.assist
+        digest = hashfile(args.review) if assisting and args.review else ""
         _, stats = finalize(result["run"], data["rows"], data["refs"], args.review, units=data["units"])
         result["validation"] = stats
-        if name == "review" and args.focus:
+        if assisting:
+            from .assist import assist
+            result["assist"] = assist(cfg.output, result["run"], data, args, digest)
+        elif name == "review" and args.focus:
             draft = None
             if args.reuse_exact:
                 from functools import partial
@@ -316,9 +330,24 @@ def human(name, result):
               f"有效操作 {progress['review_actions']}  未解释旧记录 {progress['unexplained']}")
     if "labels" in result:
         labels = result["labels"]
-        print("按新版原文展开链接标题", labels["expanded"], "处，已校验整表。")
+        print("按新版原文展开", labels["expanded"], "处，其中编号正文", labels["slots"], "处。已校验整表。")
         if "csv" in labels:
             print("请复核后用 --review 显式导入", labels["csv"])
+    if "assist" in result:
+        view = result["assist"]
+        if "qa" in view:
+            qa = view["qa"]
+            print("已批准译文复看", qa["checked"], "有提示", qa["flagged"], dumps(qa["flags"]),
+                  "未纳入复看的批准项", qa["other_approved"])
+            if "csv" in qa:
+                print("只读线索，需核实实际显示", qa["csv"], qa["file_status"])
+        else:
+            print("选区内待审", dumps(view["queues"]), "范围外待审", view["outside_pending"])
+            print("符合筛选", view["eligible"], "本次列出", view["shown"], "沿用已有操作", view["carried"])
+            if "csv" in view:
+                print("已保留原副本" if view["file_status"] == "preserved" else "辅助审核副本", view["csv"])
+                print("建议不生效。逐行确认 action 和 translation，label 或 slots 先用 review --expand-sheet 展开。")
+                print("用 --review 显式导入累计表，未回答行继续待审。")
     if "focus" in result:
         view = result["focus"]
         print("所选新版目标", dumps(view["decisions"]), "范围外待审", view["outside_pending"])
