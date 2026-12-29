@@ -221,9 +221,15 @@ def inspect(cfg, under_lower, genitals, event):
                            lambda r: r["name"] in names or r["kind"] == "js" and _basename(r["name"]) in names)
     old, new = corpora["old"], corpora["new"]
     trusted = bool(old.version and game_dep(boot) == "="+old.version)
-    compare(old, new, refs, trusted)
+    rows, _ = compare(old, new, refs, trusted)
+    matched = Counter(r.get("lower_name") for r in rows if r["decision"] == "auto")
     widgets = {side: _widget(corpus) for side, corpus in corpora.items()}
     slots = {s: _slot(s, mapping.get(s), corpora, widgets, refs) for s in SLOTS}
+    for slot, item in slots.items():
+        # This command uses a restricted source scope. A match is not a full run.
+        item["matched_fields"] = matched["field:"+slot]
+        if item["matched_fields"]:
+            item["blockers"].remove("provider_provenance_unverified")
     require(snapshot(project)[0] == run, "INPUT_CHANGED", "检查过程中输入改变，请重跑", 3)
     return dict(mode="static_only", automatic=False, input_id=sha(dumps([run, mapping])),
                 versions=dict(old=old.version, new=new.version),
@@ -273,7 +279,7 @@ def baseline(folder):
     names = Counter((u["kind"], u["name"]) for u in selected)
     checks = PassageChecks.from_units(selected)
     blocked = defaultdict(list)
-    reads, fields, cases = [], 0, []
+    roles, cases = defaultdict(list), []
     automatic = total = inspected = 0
     for row in read_lines(folder/"rows.jsonl"):
         total += 1
@@ -297,13 +303,12 @@ def baseline(folder):
         inspected += 1
         errors = checks.check(row, row["translation"])
         if row.get("lower_name"):
-            role = lower_names.shape(row["kind"], row["name"], row["original"], row["translation"], errors)
+            role = lower_names.shape(row["kind"], row["name"], row["original"], row["translation"], errors,
+                                     pos=row["pos"])
             if role != row["lower_name"] or not lower.allows(role, row["name"], row["pos"], row["original"]):
                 blocked["lower_context"].append(row["id"])
-            elif role == "field":
-                fields += 1
             else:
-                reads.append(row["id"])
+                roles[role].append(row["id"])
         else:
             for error in ("clothing_key", "worn_order", "worn_fragment"):
                 if error in errors:
@@ -311,8 +316,12 @@ def baseline(folder):
                     break
     require(total == summary["targets"] and automatic == summary["decisions"].get("auto", 0),
             "BASELINE_COUNT", "自动项或目标数与旧摘要不符", 3)
-    if reads and not fields:
-        blocked["missing_provider"].extend(reads)
+    for suffix in ["", *(":"+s for s in SLOTS)]:
+        reads, fields = roles["fallback"+suffix], roles["field"+suffix]
+        if reads and not fields:
+            blocked["missing_provider"].extend(reads)
+        if suffix and fields and not reads:
+            blocked["missing_assignment"].extend(fields)
     return dict(mode="baseline_only", run=run, previous_auto=automatic, inspected=inspected,
                 flagged=sum(map(len, blocked.values())), by_reason=dict(blocked),
                 mixed=_mixed_report(cases, summary, blocked))
@@ -339,12 +348,16 @@ def describe(result):
         return "\n".join(lines)
     versions = result["versions"]
     lines = [f'{versions["old"] or "?"} → {versions["new"] or "?"}    旧包 {result["mod_version"]}',
-             "仅做静态检查，两个内层槽位都保留待审。"]
+             "仅做静态检查，未生成译文。"]
+    if not any(item["matched_fields"] for item in result["slots"].values()):
+        lines.append("两个内层槽位都保留待审。")
     if not result["dependency_matches"]:
         lines.append("旧包 GameVersion 未与旧版源码精确对应。")
     for slot, item in result["slots"].items():
         lines.append(f'{slot}    {item["table"] or "未指定名称表"}')
         lines.append(f'  旧字段 {item["fields"]}    仅追加 {item["append_only"]}    两版对齐 {item["aligned"]}')
+        if item["matched_fields"]:
+            lines.append(f'  选定范围内与同槽回退赋值配对的字段 {item["matched_fields"]} 条，实际增量以完整分析为准。')
         lines.append(f'  赋值位置 UTF-16    {item["reads"]["old"]} → {item["reads"]["new"]}')
         for entry in item["assignments"]:
             lines.append(f'  旧包 #{entry["index"]}    {entry["shape"]}    {entry["issue"]}'.rstrip())

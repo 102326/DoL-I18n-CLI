@@ -109,7 +109,7 @@ def replay(payload, units=None):
             else:
                 errors = check(original, item["t"], key[0])
             if errors:
-                role = lower_names.shape(*key, original, item["t"], errors)
+                role = lower_names.shape(*key, original, item["t"], errors, pos=pos)
                 if role and (body is None or lower.allows(role, key[1], pos, original)):
                     roles.add(role)
                     errors = []

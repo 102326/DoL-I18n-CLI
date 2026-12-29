@@ -129,6 +129,20 @@
 
 带参、换人、生成角色、改变穿着、未知调用或事件容器中的行继续审核。`rows.jsonl` 的 `lower_calls` 记录通过的调用序列。`summary.lower_mixed.rows` 是 `fallback` 中含宏的条数，`calls` 是调用总次数，`by_macro` 用名称和次数的数组区分 `He` 与 `he`。这些数不能再加到总数上。保留调用不保证宏内部已经汉化，需另查它读取的字段、词表和分支输出。
 
+### undies 的同槽字段和赋值
+
+从 `scope.3` 起，`run` 和 `prepare` 在已核对的两版宿主中分别判断这两组。只有名称表、构造与初始化脚本、裁剪逻辑、辅助脚本和 `Widgets Text` 均与[已审版本](../dol_i18n/lower_names.py)吻合时才继续。不同构建或未选完整依赖时保留审核。
+
+| 槽位 | `base-clothing/` 下的表 | 宏内赋值的编译 UTF-16 位置 |
+|---|---|---:|
+| `under_lower` | `clothing-under-lower.js` | 87980 |
+| `genitals` | `clothing-genitals.js` | 88090 |
+
+1. 旧包只可在完整的 `name_cap` 后追加静态中文名。保留英文名、键和原属性值，字段必须唯一对齐。两个槽互不授权，外层 `lower` 的字段也不能补缺。
+2. 两句赋值在同一段中分别出现 3 次和 2 次。先证明整组原文在两版中逐处对应，且旧包逐条来自 `text.twee`，只把同一槽的 `name` 换成 `cn_name_cap`。再只改表中位置的赋值。同文的其他位置继续审核。这个例外单列为改写，不计入重复原文的整组继承。
+3. 生成的表达式仍在原分支给 `_text_output` 赋值。原有 `outfitChecks`、带参的 `name_simple` 分支、两槽均不可用时的描述和最后的 `print` 保持原位。因 `print` 会解释标记，标签必须与追加字段一样是 1 至 64 个汉字、字母或数字，并至少含一个汉字。缺失、空串、错类型或含标记时读取本槽物品的 `name`。物品与英文原名须存在，无法识别内容看似合法但指向错误物品的旧标签。
+4. 每槽至少一个字段和对应的回退赋值一起进入试装包。缺少字段报 `LOWER_PROVIDER`，单独添加内层字段报 `UNSAFE_TEXT`。单独验 ZIP 仍检查表达式和上述赋值位置，完整核验还需项目宿主。`summary.lower_names` 中 `field:槽位` 计入原样继承，`fallback:槽位` 计入改写。两种计数均已包含在 `history` 中。
+
 ### 内层名称的只读检查
 
 `inspect-undies` 的[操作示例](WINDOWS.md#分槽检查)覆盖三种模式。命令不生成批次、不修改项目或旧包，也不执行脚本。加 `--json` 查看结构化结果。退出码 0 表示报告生成成功，仍需查看待核项。
@@ -153,13 +167,13 @@
 | `assignments` | 与旧读点范围相交的旧包条目，`index` 从 0 开始。`same_slot` 仅把本槽 `name` 改为 `cn_name_cap`，缺字段时仍可能出错。`cross_slot` 涉及另一槽，`other_change` 改变表达式或写法，`other_span` 仅部分覆盖或合并了其他内容 |
 | `blockers` | `prior_check_unverified` 表示无法确认唯一的裸 `outfitChecks` 位于读点前的直接开头，仅容许空白、注释及 `silently`、`nobr` 开头。互斥分支或延迟回调中较早出现的调用不作依据。这是语法检查，不能证明实际执行路径 |
 
-两槽始终保留 `provider_provenance_unverified` 和 `runtime_unverified`。外层 `lower` 的宿主摘要、合法字段和宏调用均不能授权内层表或赋值。命令不会改动 `decision`、生成新赋值或计入 `history`。即使表字段位置一致，也需在个人环境逐槽确认从初始化、复制与裁剪到显示的完整路径。
+`matched_fields` 是指定范围内可与同槽赋值配对的字段数。未配对时保留 `provider_provenance_unverified`。即使有匹配，静态命令仍返回 `automatic=false` 和 `runtime_unverified`，不写入项目决定。选样外可能还有同名定义或覆盖，实际增量以完整分析和试装结果为准。
 
 **本轮收紧的通用校验。** 在普通译文里，`lower`、`under_lower` 和 `genitals` 的直接名称读取不得互换顺序或移过宏调用，即便变量总数相同。触发时标记 `worn_order`。若旧包只截取变量中的一部分，项目会把片段放回原处，改变完整名称读取会标记 `worn_fragment`。
 
 在 `clothing-*.js` 中，改写可识别的带引号属性键或 `name`、`name_cap` 表达式内的字符串会标记 `clothing_key`，包括拼接和括号内的字面量。普通描述和其他表仍按原规则检查。独立 ZIP 缺少词条前后文时无法识别所有截断的变量和属性，需在项目中回放。这里使用词法检查，无法推断动态生成的键。
 
-在选中的 JS 中发现直接调用 `Macro.add` 或 `Macro.delete` 覆盖已审的宏名时，对应混排也保留待审。普通下装读点仍可独立判断。动态注册、间接调用及选样外脚本仍需实测。旧批次筛查中 `lower_context` 表示原有例外无法重现，`missing_provider` 表示已无可用外层名称字段。筛查只反映初始自动项的局部变化，未复算全部匹配、历史审核和构建结果。
+在选中的 JS 中发现直接调用 `Macro.add` 或 `Macro.delete` 覆盖已审的宏名时，对应混排也保留待审。普通下装读点仍可独立判断。动态注册、间接调用及选样外脚本仍需实测。旧批次筛查中 `lower_context` 表示原有例外无法重现，`missing_provider` 表示同槽无可用名称字段，`missing_assignment` 表示内层字段缺少同槽赋值。筛查只反映初始自动项的局部变化，未复算全部匹配、历史审核和构建结果。
 
 ### 部分旧包的位置含源码首部空白
 

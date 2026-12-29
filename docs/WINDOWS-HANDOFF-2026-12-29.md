@@ -1,12 +1,32 @@
-# 2026-12-29 晚间交接 · Windows 实机验证
+# 2026-12-29 Windows 实测与接续
 
-**今晚先查一个问题。** 上次试装中，下装名已显示中文，同行的 `undies` 宏仍可能输出英文。先找一行能复现的记录，追到 `under_lower` 的真实名称来源和运行时读取位置，再用 `genitals` 做独立对照。两槽都仍待审，今天没有新增内层译文。
+**这轮少了 19 行中英混排。** 固定人物、服装与介绍状态，用实际加载的 41 段中同一批 58 行分别渲染，按是否检出至少两个连续英文字母计数。旧版原包为 0 行，上轮试装为 43 行，本轮为 24 行。涉及 `undies` 的 22 行从 22 降到 3。剩下三行的该宏已输出中文，另外两种调用 `person` 和 `bottom` 在单测中仍有英文。这项检查不能衡量整包翻译质量。
 
-**时间有限时，选一行、核一张表、做一次实机对照。** 留下目标 ID、走到的分支、字段在哪一步出现或消失、刷新后结果。缺少材料时写明卡点。今晚无需先跑全量、合并分支或重做中性测试。
+## 本次结果
+
+使用 DoL `0.5.12.11 → 0.5.12.13`、旧版 `auto-nightly` 汉化包、ModLoader `2.101.1`、Windows 隔离 Chrome `159.0.8154.113`。Gold Experience `8.1.2` 提供隔离宿主与文档绑定。每个测试页保留原有 23 个包，末尾只追加一个待测 ModI18N。未加载历史存档。
+
+| 批次前缀 | 原样继承 | 改写 | 自动合计 | 未解释旧记录 |
+|---|---:|---:|---:|---:|
+| 上轮 Windows `885a9ac5317b38db7bd1` | 158,737 | 93 | 158,830 | 39,265 |
+| Mac 规则在 Windows 重算 `5fb97feeb9d30fdc5ccd` | 158,737 | 93 | 158,830 | 39,265 |
+| `scope.3` 新试装 `94b4658549f11c2a17ed` | 158,798 | 95 | 158,893 | 39,202 |
+
+按同一份旧包的 198,095 条计算，原样继承率 80.1625%，自动处理率 80.2105%。`compare-runs` 分别核对旧记录及新版目标，均为新增 63、退出 0、已自动项变化 0。冻结规则并完成冷热联合验证后，另对照新版参考包。新增的 61 个字段逐字相同，2 处赋值的原译读取相同字段，本工具增加缺失回退。未使用新版译包筛选候选。
+
+**从一行定位。** 目标 `8fbe9d4bcf1df7babe5f1e73` 在开局发放物品的副本上可以复现。上轮试装的两张表在打包时就没有带入中文名，赋值也仍读英文。旧版原包带 54 和 9 个字段，复制、裁剪后中文名均保留。旧包在测试对象缺少字段或为空串时输出空白。本轮只追加 53 和 8 个字段，保留会改写原英文属性的两个反例，索引分别为 37 和 8。
+
+**实际读点与回退。** 两表共 63 项，51 项在对应条件下会进入名称分支。其中 49 项显示中文，另两项回退到本槽原名。其余 12 项由游戏的类型判断跳过，不能计为显示成功。两槽均可用时先读 `under_lower`，都不可用时保留原描述，本组消耗一次随机数。人为设置错误索引和来源时，`outfitChecks` 在赋值前修正了 `under_lower`，没有修正 `genitals`。本工具不修复物品数据。
+
+**交互与取证分开。** 首次加载经正常欢迎界面，在基础与自定义之间切换并返回。对两槽分别用游戏对话框检查可见输出。逐行和异常输入另用真实 Wikifier、受控对象副本核对。58 次正常、58 次外层字段缺失及 22 次索引修正对照通过，调用顺序、介绍状态和随机数消耗符合预期。内层缺值、空串、错类型、标记和超长标签均退回本槽原名。核对了参数 1 和 2 的分支。`underoutfit` 通过 `State.local.secondhalf` 传递结果，离开该宏后恢复。最初把它当作普通游戏变量读取，断言失败，按实际编译表达式改正了观测。另一调用点只核对局部赋值与拼接，没有进入整段剧情。
+
+**冷热与恢复。** 普通包、诊断包的首次和刷新结果一致。诊断包在同一环境中 `miss → hit`，各 158,893 条精确命中、15,792 组摘要吻合。切回旧版本原包使用新的隔离实例，原样本结果恢复。未验证原地卸载、存档迁移、其他版本和全游戏的调用点。常规构建仍报 `REVIEW_REQUIRED`，保留 135,813 个待审目标。构建仅供试装。
+
+**下一步**可先核对 `person`。24 行残留中有 7 行涉及它，其中 6 行的其他宏在单测中没有检出英文。先区分名称输出、人物选择与首次介绍的副作用，见 [Mac 中性接续](MAC.md#本轮结果与剩余边界)。
 
 ## 白天交付了什么
 
-将 [dev-mac 源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/dev-mac.zip) 解压到独立目录，保留 Windows 原有 `dev` 工作区。以下命令在含 `dol-i18n.cmd` 的目录用 PowerShell 执行，需要 Python 3.9+。本次验证对应 [`5974c50`](https://github.com/102326/DoL-I18n-CLI/tree/5974c50108ba4569df8906ce937852dfa7c6901d)。
+下表保留 Mac 阶段 [`5974c50`](https://github.com/102326/DoL-I18n-CLI/tree/5974c50108ba4569df8906ce937852dfa7c6901d) 的中性证据。复查晚间结果使用 [dev](https://github.com/102326/DoL-I18n-CLI/tree/dev) 的 `scope.3`，在含 `dol-i18n.cmd` 的目录用 PowerShell 执行，需要 Python 3.9+。
 
 | 今天的改动 | 晚上怎么用 |
 |---|---|
@@ -14,9 +34,9 @@
 | `dd0161c` 增加混排行清单和 `compare-runs` | 直接选复测行。两份同输入分析齐备时，分别查看新增、退出和仍自动但译文或位置改变的记录 |
 | 同一提交加强 `verify --prepared` 和冷热联合记录 | 同时核对普通包、诊断包和清单。旧批次失配会停止，不切换当前批次。两次单独成功仍可能联合失败 |
 
-**今天的证据仅限中性数据。** Mac 和 [Windows、Linux 三组 CI](https://github.com/102326/DoL-I18n-CLI/actions/runs/52484214019) 各通过 167 项测试。168 组脚本模拟通过，50,000 次乱序匹配零错配。两组旧规则反例各有 2 条转审核，筛查与重算 ID 一致。`fa2b333` 生成的 44 条试装和 28 条局部试装均能接续。详见 [Mac 验证记录](MAC.md#本轮结果与剩余边界)。
+**白天的证据仅限中性数据。** Mac 和 [Windows、Linux 三组 CI](https://github.com/102326/DoL-I18n-CLI/actions/runs/52484214019) 各通过 167 项测试。168 组脚本模拟通过，50,000 次乱序匹配零错配。两组旧规则反例各有 2 条转审核，筛查与重算 ID 一致。`fa2b333` 生成的 44 条试装和 28 条局部试装均能接续。详见 [Mac 验证记录](MAC.md#本轮结果与剩余边界)。
 
-**上次 Windows 实测基线**为 DoL `0.5.12.11 → 0.5.12.13`、隔离 Chrome、ModLoader `2.101.1`。旧记录自动处理 158,830 / 198,095，其中原样继承 158,737、改写 93。58 行混排共 98 次调用，43 行仍检出英文。22 行涉及 `undies`，其中 19 行在逐个宏单测时仅该宏检出英文。今天未用真实数据重算。详见[历史记录](ROADMAP.md#当前进度)。
+晚间 Windows 的 `scope.3` 发现 169 项测试，通过 168 项，另 1 项因无法创建符号链接跳过。首轮 10 个反例均遭拒，但单独验包报错码改变。恢复孤立字段原有的 `UNSAFE_TEXT` 拒绝并增加赋值挪位检查后，定向和全套回归通过。
 
 ## 1　只读旧批次，先挑一行
 
@@ -47,7 +67,7 @@ if ($pick.Count -gt 0) {
 
 ## 2　确认两张表和宏的读点
 
-`$c` 指向已有配置，含两版源码 `old`、`new`、旧包 `mod` 和两份编译 HTML `old_host`、`new_host`。以下路径均为占位符。仅有旧包时可先执行 `.\dol-i18n.cmd inspect-undies --mod 'D:\I18n\old.mod.zip'`。
+`$c` 指向已有配置，含两版源码 `old`、`new`、旧包 `mod` 和两份编译 HTML `old_host`、`new_host`。以下表名适用于本轮两版。仅有旧包时可先执行 `.\dol-i18n.cmd inspect-undies --mod 'D:\I18n\old.mod.zip'`。
 
 ```powershell
 $c = 'D:\I18n\pair.json'
@@ -57,15 +77,15 @@ $c = 'D:\I18n\pair.json'
 对照两版初始化代码确认槽位归属，再填相对 `game/` 的路径。先确认一张时只传对应参数。两张都选时每版读取 7 个固定依赖和 2 个表，另需读取旧包、版本及编译 HTML。已有局部配置缺依赖会报 `SAMPLE_SCOPE`，保留原样本，改用具备这些材料的独立配置。
 
 ```powershell
-$u = 'base-clothing/clothing-已核实的第一张表.js'
-$g = 'base-clothing/clothing-已核实的第二张表.js'
+$u = 'base-clothing/clothing-under-lower.js'
+$g = 'base-clothing/clothing-genitals.js'
 $scan = .\dol-i18n.cmd inspect-undies -c $c --under-lower $u --genitals $g --json | ConvertFrom-Json
 if (!$scan.ok) { throw ($scan.error | ConvertTo-Json -Depth 5) }
 $scan.result | Format-List input_id, versions, mod_version, dependency_matches, automatic
 $scan.result.slots | ConvertTo-Json -Depth 8
 ```
 
-先核版本和 `dependency_matches`，逐槽记下 `hosts`、`aligned`、`reads`、`assignments`、`table_issues` 和 `blockers`。同名冲突、读点移位、赋值跨槽或检查顺序不明时，先追原定义。`automatic=false`、`provider_provenance_unverified` 和 `runtime_unverified` 是预期结果。字段对齐只说明静态位置吻合。见[字段解释](CONTRACT.md#内层名称的只读检查)。
+先核版本和 `dependency_matches`，逐槽记下 `hosts`、`aligned`、`matched_fields`、`reads`、`assignments`、`table_issues` 和 `blockers`。同名冲突、读点移位、赋值跨槽或检查顺序不明时，先追原定义。`automatic=false` 和 `runtime_unverified` 是静态命令的预期结果。若仍有 `provider_provenance_unverified`，该槽未配对。见[字段解释](CONTRACT.md#内层名称的只读检查)。
 
 ## 3　实机区分缺字段和读错字段
 

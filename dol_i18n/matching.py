@@ -209,7 +209,7 @@ def pair_rows(old, new):
     return matches, used
 
 
-def _repeat_matches(previous, group, links, used, unit, occupied):
+def _repeat_matches(previous, group, links, used, unit, occupied, *, expected=("ambiguous",)):
     """Prove a bijection by compiled position before assigning any of the records."""
     if len(previous) != len(group) or len(group) < 2:
         return []
@@ -220,9 +220,7 @@ def _repeat_matches(previous, group, links, used, unit, occupied):
     width = utf16(group[0]["original"])
     fields = ("path", "origin", "position", "host", "context", "body_hash")
     for row in group:
-        # Every occurrence passed its own macro checks. Only multiplicity may
-        # remain unresolved, with one common translation and no extra sources.
-        if (row["issues"] != ["ambiguous"] or row["origin"] != "primary"
+        if (tuple(row["issues"]) != expected or row["origin"] != "primary"
                 or row["host"] not in ("exact", "trimmed") or len(row["refs"]) != len(group)):
             return []
         pos = row["pos"]
@@ -247,7 +245,28 @@ def _repeat_matches(previous, group, links, used, unit, occupied):
     return matches
 
 
-def _resolve_repeats(old, new, results, links, used):
+def _assign_inner(slot, matches, fields, used):
+    """Only the pinned undies occurrence may use this slot, never its siblings."""
+    original = matches[0][0]["original"]
+    if any(ref["translation"] != original.replace(".name", ".cn_name_cap")
+           or ref["filename"] != "text.twee" for _, _, ref in matches):
+        return
+    # The table and the exact read in this widget were checked on both hosts
+    # before any field was staged. Require the group to contain this position.
+    pos = lower_names.INNER[slot][2]
+    for row, prior, ref in matches:
+        if row["pos"] == pos:
+            for field in fields:
+                field.update(translation=field["candidates"][0], decision="auto",
+                             issues=[], lower_name="field:"+slot)
+            row.update(state="same", issues=[], decision="auto", translation=lower_names.inner_fallback(slot),
+                       refs=[ref["id"]], old_id=prior["id"], lower_name="fallback:"+slot)
+            ref["new_id"] = row["id"]
+            used.add(prior["id"])
+            return
+
+
+def _resolve_repeats(old, new, results, links, used, inner):
     repeats = defaultdict(list)
     occupied = defaultdict(list)
     for row in results:
@@ -266,6 +285,17 @@ def _resolve_repeats(old, new, results, links, used):
         if len(units) != 1 or (kind == "js" and name in unverified):
             continue
         previous = old.by_target.get((kind, name, text), ())
+        # Prove the whole group, then adapt *only* the reviewed occurrence.
+        # Its siblings have the same source and translation but other callers.
+        slot = lower_names.ASSIGNMENTS.get(text) if target == ("passage", pronouns.WIDGETS) else None
+        if slot in inner:
+            if len(group) != units[0].body.count(text):
+                continue
+            matches = _repeat_matches(previous, group, links, used, units[0], occupied.get(target, ()),
+                                      expected=("ambiguous", "macro", "possible_nontext", "variable"))
+            if matches:
+                _assign_inner(slot, matches, inner[slot], used)
+            continue
         matches = _repeat_matches(previous, group, links, used, units[0], occupied.get(target, ()))
         for row, prior, ref in matches:
             row.update(state="same", issues=[], decision="auto", translation=ref["translation"],
@@ -276,12 +306,14 @@ def _resolve_repeats(old, new, results, links, used):
 
 def _lower_candidates(old, new, results, refs):
     """Stage only the reviewed field and its display reads, independent of extraction order."""
-    if not any(r["name"] == lower_names.TABLE and "cn_name_cap" in r["translation"] for r in refs):
-        return [], []
+    if not any("cn_name_cap" in r["translation"] and lower_names.field_role(r["name"]) for r in refs):
+        return [], [], {}
     contexts = [lower_names.Context(map(vars, index.corpus.units)) for index in (old, new)]
     if not all(c.fields for c in contexts):
-        return [], []
-    fields, reads = [], []
+        return [], [], {}
+    fields, reads, inner = [], [], defaultdict(list)
+    qualified = {PurePosixPath(r["name"].replace("\\", "/")).name for r in refs
+                 if r["kind"] == "js" and ("/" in r["name"] or "\\" in r["name"])}
     sources = {r["id"]: r for r in refs}
     for row in results:
         if (row["origin"] != "primary" or len(row["candidates"]) != 1
@@ -290,14 +322,14 @@ def _lower_candidates(old, new, results, refs):
         value, = row["candidates"]
         name, original, pos = row["name"], row["original"], row["pos"]
         issues = row["issues"]
-        if row["kind"] == "js" and name == lower_names.TABLE:
+        script = row["kind"] == "js"
+        if script and (role := lower_names.field_role(name)):
             # The label-only nontext heuristic does not apply to a pinned name_cap
             # property whose entire original value stays in the output.
             allowed = {"script_structure", "possible_nontext", "ambiguous"}
             if ("script_structure" not in issues or set(issues)-allowed
                     or not lower_names.addition(original, value)):
                 continue
-            role = "field"
         elif row["kind"] == "passage" and issues == ["variable"]:
             value = lower_names.guarded(original, value)
             if not value:
@@ -307,7 +339,7 @@ def _lower_candidates(old, new, results, refs):
             continue
         links = [sources[i] for i in row["refs"]]
         if any(r["format"] != "typeB" or r["source"] != "mod" or r["reason"]
-               or r["raw"].get("css") or bool(r["raw"].get("js")) != (role == "field")
+               or r["raw"].get("css") or bool(r["raw"].get("js")) != script
                for r in links):
             continue
         if not all(c.allows(role, name, pos, original) for c in contexts):
@@ -326,9 +358,11 @@ def _lower_candidates(old, new, results, refs):
         if role == "field":
             fields.append((row, issues))
             row.update(translation=value, decision="auto", issues=[])
-        else:
+        elif script and name not in qualified:
+            inner[role.split(":", 1)[1]].append(row)
+        elif not script:
             reads.append((row, value))
-    return fields, reads
+    return fields, reads, inner
 
 
 def compare(before, after, refs, trusted_version=True, has_old=True):
@@ -469,8 +503,8 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
             result["branch_proof"] = branch
         results.append(result)
     if trusted_version and has_old:
-        fields, reads = _lower_candidates(old, new, results, refs)
-        _resolve_repeats(old, new, results, links, used)
+        fields, reads, inner = _lower_candidates(old, new, results, refs)
+        _resolve_repeats(old, new, results, links, used, inner)
         for row, issues in fields:
             if row["decision"] == "auto":
                 row["lower_name"] = "field"

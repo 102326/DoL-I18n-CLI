@@ -6,7 +6,7 @@
 
 ## 分槽检查
 
-本节和下面的批次对照使用 [dev-mac 源码 ZIP](https://github.com/102326/DoL-I18n-CLI/archive/refs/heads/dev-mac.zip) 或含这些改动的版本。在含 `dol-i18n.cmd` 的目录用 PowerShell 执行。可以解压到单独目录，沿用上次的项目配置和分析目录。无需先合并分支或跑完整 `run`。
+本节使用 [dev 源码](https://github.com/102326/DoL-I18n-CLI/tree/dev) 的 `scope.3` 规则。在含 `dol-i18n.cmd` 的目录用 PowerShell 执行。复查旧批次无需重新跑完整 `run`。
 
 **先看旧批次。** 若保留了上次的分析结果，指定含 `manifest.json` 的那一层目录。下面命令不需要源码和 HTML，也不读取后续手填审核表。没有旧批次时直接进行下一步。
 
@@ -32,17 +32,17 @@ $c = 'D:\I18n\pair.json'
 .\dol-i18n.cmd inspect-undies -c $c
 ```
 
-结合两版初始化代码核对文件与槽位的关系。将下方两个占位文件名换成核对后的实际名称。暂时只有一张表时可省略另一组参数，缺表的槽会单独标注。
+以下是 0.5.12.11 和 0.5.12.13 已核对的实际文件名。暂时只有一张表时可省略另一组参数，缺表的槽会单独标注。
 
 ```powershell
-$u = 'base-clothing/clothing-第一张表.js'
-$g = 'base-clothing/clothing-第二张表.js'
+$u = 'base-clothing/clothing-under-lower.js'
+$g = 'base-clothing/clothing-genitals.js'
 .\dol-i18n.cmd inspect-undies -c $c --under-lower $u --genitals $g
 ```
 
 需要保存证据时，在命令末尾加 `--json` 并将输出保存在本机私有工作目录。核对版本、`dependency_matches`、两侧编译摘要、`aligned`、`reads`、`assignments` 和 `blockers`，解释见[检查口径](CONTRACT.md#内层名称的只读检查)。脚本中找不到直接赋值、宿主不符、同名冲突或服装检查位置存疑时先追踪对应定义，不从别的槽借用字段。
 
-**实际验证仍在个人 Windows 上进行。** 校验旧版原包和新版普通试装包时分开启用，在隔离副本记录游戏版本、加载器、Mod 列表及顺序、各表摘要和输入编号。现有试装包没有新增内层改写。先查实际路径，再决定能否为两个槽分别实现候选规则。
+**实际验证仍在个人 Windows 上进行。** 上述两版配合本轮旧包，`scope.3` 的 `matched_fields` 分别为 53 和 8。用 `prepare` 在**新输出目录**生成试装包，检查 `summary.lower_names` 的分槽计数。保留旧批次和原包。校验旧版原包和新版普通试装包时分开启用，在隔离副本记录游戏版本、加载器、Mod 列表及顺序、各表摘要和输入编号。实测结果见[本轮交接](WINDOWS-HANDOFF-2026-12-29.md)。
 
 | 核对项 | 记录内容 |
 |---|---|

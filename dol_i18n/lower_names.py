@@ -15,6 +15,13 @@ from .sources import astrals, codepoint, offset16
 # initialization, trimming and the name table before pinning another build.
 TABLE = "clothing-lower.js"
 WIDGET_PATH = "base-system/text.twee"
+# In both reviewed builds the same set statements occur in other widgets too.
+# Positions are UTF-16 offsets in the pinned Widgets Text, not package offsets.
+INNER = {
+    "under_lower": ("clothing-under-lower.js", "a6bc89a6c116c1bcea9c699fa905948588c2458e28a7be6b8cb61212f23a3430", 87980),
+    "genitals": ("clothing-genitals.js", "d8f29a4f456d25a4630fffbc7b6aeb4503e8f9fc16b851726c8166c4cc87e20e", 88090),
+}
+ASSIGNMENTS = {f"<<set _text_output to $worn.{slot}.name>>": slot for slot in INNER}
 CLOTHING = re.compile(r"(?:.*[/\\])?clothing-[^/\\]+\.js")
 PINS = {
     "base-clothing/clothing-lower.js": {"80c247d52c3920e5cb774452a506cc924dafa11f1f91d1520a362e95039e8efc"},
@@ -158,11 +165,33 @@ def guarded(original, translated):
     return a+FALLBACK+b
 
 
-def shape(kind, name, original, value, errors):
-    """A detached ZIP can prove exactly this much, never the host or the position."""
-    if (kind == "js" and name == TABLE and errors == ["script_structure"]
-            and addition(original, value)):
+def inner_fallback(slot):
+    """Preserve the widget's branch and assignment. Its existing print can wikify text."""
+    local = f"$worn.{slot}.cn_name_cap"
+    # Keep the same inert label alphabet as addition(), even on older worn objects.
+    label = "/^(?=[A-Za-z0-9]*[\u3400-\u9fff])[A-Za-z0-9\u3400-\u9fff]{1,64}$/"
+    return (f'<<set _text_output to (typeof {local} === "string" && '
+            f'{label}.test({local}) && {local}) || $worn.{slot}.name>>')
+
+
+def field_role(name):
+    if name == TABLE:
         return "field"
+    for slot, (table, _, _) in INNER.items():
+        if name == table:
+            return "field:"+slot
+    return None
+
+
+def shape(kind, name, original, value, errors, *, pos=None):
+    """A detached ZIP can prove exactly this much, never the host or the position."""
+    if kind == "js" and errors == ["script_structure"] and addition(original, value):
+        return field_role(name)
+    if (kind == "passage" and name == pronouns.WIDGETS and errors == ["variable", "macro"]
+            and original in ASSIGNMENTS):
+        slot = ASSIGNMENTS[original]
+        if pos == INNER[slot][2] and value == inner_fallback(slot):
+            return "fallback:"+slot
     if (kind == "passage" and errors == ["variable", "macro", "delimiter"]
             and value.count(FALLBACK) == 1):
         if guarded(original, value.replace(FALLBACK, LOCAL)) == value:
@@ -184,6 +213,7 @@ class Context:
 
     def __init__(self, units):
         self.fields = {}
+        self.inner = {}
         self.passages = {}
         self.supported = set()
         definitions = []
@@ -221,12 +251,30 @@ class Context:
         for path, required in _NEEDED_BY.items():
             if not _pinned(scripts, path, {HELPERS[path]}):
                 self.supported.difference_update(required)
+        if "undies" not in self.supported or overrides & {"set", "print", "genitals"}:
+            return
+        extra = astrals(widget["body"])
+        for original, slot in ASSIGNMENTS.items():
+            name, digest, pos = INNER[slot]
+            start = codepoint(extra, pos)
+            if (start >= 0 and widget["body"].startswith(original, start)
+                    and _pinned(scripts, "base-clothing/"+name, {digest})):
+                self.inner[slot] = field_positions(scripts[name][0]["body"])
 
     def allows(self, role, name, pos, original):
         if not self.fields or pos < 0:
             return False
         if role == "field":
             return name == TABLE and self.fields.get(pos) == original
+        if role and ":" in role:
+            operation, slot = role.split(":", 1)
+            if slot not in self.inner:
+                return False
+            table, _, read_pos = INNER[slot]
+            if operation == "field":
+                return name == table and self.inner[slot].get(pos) == original
+            return (operation == "fallback" and name == pronouns.WIDGETS
+                    and pos == read_pos and ASSIGNMENTS.get(original) == slot)
         if role != "fallback" or name not in self.passages or name == pronouns.WIDGETS:
             return False
         if not set(calls(original)) <= self.supported:
@@ -243,3 +291,8 @@ class Context:
 def paired(roles):
     require("fallback" not in roles or "field" in roles, "LOWER_PROVIDER",
             "下装中文名读点缺少同包内已核对的字段，请恢复字段或移除对应读点", 3)
+    for slot in INNER:
+        require("fallback:"+slot not in roles or "field:"+slot in roles, "LOWER_PROVIDER",
+                f"undies 的 {slot} 赋值缺少同包同槽的中文字段", 3)
+        require("field:"+slot not in roles or "fallback:"+slot in roles, "UNSAFE_TEXT",
+                f"不允许单独添加 {slot} 字段，请一并核对 undies 的同槽回退赋值", 3)

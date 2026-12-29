@@ -16,7 +16,9 @@ import zipfile
 from dol_i18n import lower_names
 from dol_i18n.cli import main
 from dol_i18n.common import OUTPUT, STORY, Problem, dumps, hashfile, sha, utf16, write_json, write_lines
+from dol_i18n.pack import compile_payload, replay
 from dol_i18n.pipeline import report_files
+from dol_i18n.review import finalize
 from dol_i18n.undies import SLOTS, baseline
 from tools.bundle import build
 
@@ -131,6 +133,99 @@ class Undies(unittest.TestCase):
             self.assertEqual(entry["reads"], {"old": [pos], "new": [pos]})
         for private in ("Storage box", "红盒", "_text_output", str(self.root)):
             self.assertNotIn(private, dumps(result))
+
+    def paired_inputs(self):
+        # Like the real widget, each read also occurs in an unrelated widget.
+        body = BODY.replace(READS["under_lower"], READS["genitals"]+"\n"+READS["under_lower"], 1)
+        payload = package()
+        pins = {}
+        stories = payload["typeB"][STORY]
+        for slot, row in zip(SLOTS, list(stories)):
+            path = TABLES[slot]
+            pos = utf16(body[:body.rindex(row["f"])])
+            pins[slot] = PurePosixPath(path).name, sha(SCRIPTS[path]), pos
+            row.update(fileName="text.twee", pos=pos)
+            stories.append(dict(row, pos=utf16(body[:body.index(row["f"])])))
+        for side in ("old", "new"):
+            write_side(self.root, side, body=body)
+        write_mod(self.root, payload)
+        for target, value in [("lower_names.INNER", pins), ("pronouns.WIDGET_SHA256", sha(body))]:
+            mock = patch("dol_i18n."+target, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        return body, payload
+
+    def test_inner_names_only_pair_the_two_reviewed_assignments(self):
+        body, payload = self.paired_inputs()
+        self.assertEqual([v["matched_fields"] for v in self.cli(*ARGS)["slots"].values()], [1, 1])
+        paths = list(set(SCRIPTS) | {lower_names.WIDGET_PATH})
+        write_json(self.config, dict(self.project, dictionary="", sample={s: paths for s in ("old", "new")}))
+        with redirect_stdout(io.StringIO()) as output:
+            status = main(["run", "-c", str(self.config), "--json"])
+        self.assertEqual(status, 0, output.getvalue()[:500])
+        run = json.loads(output.getvalue())["result"]
+        folder = Path(run["folder"])
+        def records(name):
+            return [json.loads(line) for line in (folder/(name+".jsonl")).read_text(encoding="utf8").splitlines()]
+        rows, refs, units = map(records, ["rows", "refs", "units"])
+        self.assertEqual(run["summary"]["history"], {"retained": 2, "replaced": 2, "unresolved": 2})
+        self.assertEqual(baseline(folder)["flagged"], 0)
+        finalize(run["run"], rows, refs, units=units)
+        result = compile_payload(payload, rows, refs)
+        reads = result["typeB"][STORY]
+        self.assertEqual(len(reads), 2)
+        for r in reads:
+            slot = lower_names.ASSIGNMENTS[r["f"]]
+            self.assertEqual(r["pos"], utf16(body[:body.rindex(r["f"])]))
+            self.assertEqual(r["t"], lower_names.inner_fallback(slot))
+        self.assertEqual(len(replay(result, units)), 3)
+        self.assertEqual(len(replay(result)), 3)
+        for change in ("sibling", "other", "expression", "missing_field", "missing_read"):
+            with self.subTest(change=change):
+                bad = deepcopy(result)
+                item = bad["typeB"][STORY][0]
+                if change == "sibling":
+                    item["pos"] = utf16(body[:body.index(item["f"])])
+                elif change == "other":
+                    item["t"] = reads[1]["t"]
+                elif change == "expression":
+                    item["t"] = item["t"].replace("1,64", "1,65")
+                elif change == "missing_field":
+                    bad["typeB"][OUTPUT].pop()
+                else:
+                    bad["typeB"][STORY].pop()
+                for context in (units, None):
+                    with self.assertRaises(Problem) as error:
+                        replay(bad, context)
+                    self.assertEqual(error.exception.code, "LOWER_PROVIDER" if change == "missing_field"
+                                     else "UNSAFE_TEXT")
+
+    def test_inner_claim_needs_proof_per_slot_in_both_builds(self):
+        body, payload = self.paired_inputs()
+        for change in ("missing", "cross", "executable", "english", "partial", "qualified", "old", "new"):
+            with self.subTest(change=change):
+                test = deepcopy(payload)
+                fields, reads = (test["typeB"][k] for k in (OUTPUT, STORY))
+                for side in ("old", "new"):
+                    scripts = SCRIPTS.copy()
+                    if change == side:
+                        scripts[TABLES["under_lower"]] += "\n// changed"
+                    write_side(self.root, side, body=body, scripts=scripts)
+                if change == "missing":
+                    fields.pop(0)
+                if change == "cross":
+                    reads[0]["t"] = reads[1]["t"]
+                if change == "executable":
+                    fields[0]["t"] = fields[0]["t"].replace("蓝盒", "<<run 0>>")
+                if change == "english":
+                    fields[0]["t"] = fields[0]["t"].replace("Storage box", "Other")
+                if change == "partial":
+                    reads.pop(2)
+                if change == "qualified":
+                    fields.append(dict(fields[0], fileName=TABLES["under_lower"]))
+                write_mod(self.root, test)
+                slots = self.cli(*ARGS)["slots"]
+                self.assertEqual((slots["under_lower"]["matched_fields"], slots["genitals"]["matched_fields"]), (0, 1))
 
     def test_zipapp_has_the_read_only_command_without_any_test_pins(self):
         exe = build(self.root/"offline.pyz")

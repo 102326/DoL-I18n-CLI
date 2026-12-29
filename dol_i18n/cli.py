@@ -255,6 +255,10 @@ def human(name, result):
         mixed = summary.get("lower_mixed", {})
         if mixed.get("rows"):
             print(f"其中 {mixed['rows']} 条带宏，原位保留 {mixed['calls']} 次调用")
+        for slot in ("under_lower", "genitals"):
+            if lower.get("field:"+slot):
+                print(f"undies {slot}  原样继承字段 {lower['field:'+slot]} 条  "
+                      f"改写回退赋值 {lower['fallback:'+slot]} 条")
     if summary.get("typeb_projected"):
         print("旧包坐标校正（已计入旧记录统计）", dumps(summary["typeb_projected"]))
     repeats = summary.get("exact_repeats")

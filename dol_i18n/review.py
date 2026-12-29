@@ -171,7 +171,7 @@ def finalize(run, rows, refs, path=None, *, units, history=False):
             # decision from a superseded rule set must not block that import.
             errors = [] if history and r["decision"] == "auto" else checks.check(r, r["translation"])
             if not history and r.get("lower_name"):
-                role = lower_names.shape(r["kind"], r["name"], r["original"], r["translation"], errors)
+                role = lower_names.shape(r["kind"], r["name"], r["original"], r["translation"], errors, pos=r["pos"])
                 require(role == r["lower_name"] and r["decision"] == "auto"
                         and lower.allows(role, r["name"], r["pos"], r["original"]),
                         "TRANSLATION_INVALID", f"{r['id']} 不符合下装中文名的结构或宿主约束", 3)
