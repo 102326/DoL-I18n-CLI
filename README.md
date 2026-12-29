@@ -6,7 +6,9 @@
 
 [工程架构](docs/ARCHITECTURE.md) · [开发路线](docs/ROADMAP.md) · [Windows 首次接入指南](docs/WINDOWS.md) · [macOS 离线开发](docs/MAC.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
-[Windows 实测与复查步骤](docs/WINDOWS-HANDOFF-2026-12-29.md#开局与设置导航)记录了开局和设置导航的审核、互动与回退。两份文件中有 675 条待审，`review --focus` 可以只取这次要看的 32 条。普通试装包的欢迎说明已显示中文，一个动态按钮仍显示英文。当前只验证了局部试装。
+**已有两版项目时，用开发分支的 `review --focus changes` 先找增量。** [增量汉化操作与实测](docs/INCREMENTAL.md)介绍了如何带回同一次升级的已审决定、只翻链接标题、处理余项和复验试装包。两版实测筛出 117 个增量位置，其中 69 个有显示正文或按钮。另补选开局等位置后，166 行有 31 行可预填。尚未完成整包汉化。
+
+[Windows 实测与复查步骤](docs/WINDOWS-HANDOFF-2026-12-29.md#开局与设置导航)保留了前一轮开局和设置导航的 32 项审核、互动与回退记录。
 
 [选样与审核验证记录](docs/SAMPLE-TESTS.md) 包含可直接复跑的中性示例。开发版 `0.2.0.dev0` 增加了文件选样、段落差异、跨批参考和本机实测笔记。
 

@@ -11,6 +11,7 @@ from . import __version__
 from .common import Problem, SCHEMA, dumps, require
 from .config import KEYS, project
 from .demo import demo
+from .focus import CHANGES, focus, selector
 from .pack import build, describe, verify_receipt
 from .pipeline import doctor, execute
 from .review import finalize
@@ -26,7 +27,7 @@ COMMANDS = {
     "compare-runs": "只读比较同一输入的两份分析，核对旧记录与目标行的自动处理变化",
     "audit": "查看独立漏抓检查结果",
     "inspect-undies": "只读核对两个内层名称槽，省略两张表时仅列旧包中的脚本线索",
-    "review": "查看本批审核进度，按需从旧批次生成只读建议",
+    "review": "筛选增量、复用已审内容、展开链接标题或查看审核进度",
     "validate": "校验审核决定和待合并译文",
     "build": "换壳并重新读取校验，可追加 --trial 或 --probe",
     "verify": "检查已有包，可对照浏览器诊断 JSON",
@@ -93,12 +94,15 @@ def parser():
             reviews.add_argument("--review", type=Path, help="指定审核表 CSV/JSONL")
             sub.set_defaults(trial=True, probe=True)
         if name == "review":
-            from .focus import selector
-            sub.add_argument("--focus", action="append", type=selector, metavar="PATH[:FIRST[-LAST]]",
-                             help="按新版文件或行段生成待审副本，可重复。搭配审核表时只看进度")
+            sub.add_argument("--focus", action="append", type=selector, metavar="changes|PATH[:FIRST[-LAST]]",
+                             help="changes 查新增、改写、移动和重复增量。可重复指定新版文件或行段取并集")
+            sub.add_argument("--reuse-exact", type=Path,
+                             help="仅为 --focus 预填同两版、同宿主与原包的已核决定，仍需显式导入新表")
             sub.add_argument("--from-review", type=Path, help="已人工确认的旧批次 CSV/JSONL，仅生成建议")
-            sub.add_argument("--from-workspace", type=Path, help="包含旧批次 runs 的输出目录")
+            sub.add_argument("--from-workspace", type=Path, help="旧审核表对应的输出目录，内含 runs")
             current = sub.add_mutually_exclusive_group()
+            current.add_argument("--expand-labels", type=Path, metavar="CSV",
+                                 help="仅展开 action=label 的链接标题。校验整表后另存可导入副本")
             current.add_argument("--pilot", action="store_true", help="检查当前批次抽样表的进度")
             current.add_argument("--review", type=Path, help="显式导入本批审核表 CSV/JSONL")
         if name in ("run", "build", "validate"):
@@ -173,11 +177,18 @@ def dispatch(args, event):
         require(args.build or not (args.trial or args.probe), "BUILD_FLAG", "--trial/--probe 需搭配 --build")
     is_build = name == "build" or (name == "run" and args.build)
     if name == "review":
-        require(not args.from_workspace or args.from_review, "HISTORY_INPUT",
-                "--from-workspace 需搭配 --from-review")
+        require(not args.expand_labels or not (args.focus or args.reuse_exact or args.from_review),
+                "LABEL_INPUT", "--expand-labels 请单独传入编辑过的增量 CSV")
+        require(not args.from_workspace or args.from_review or args.reuse_exact, "HISTORY_INPUT",
+                "--from-workspace 需搭配 --from-review 或 --reuse-exact")
+        require(not args.reuse_exact or (args.focus and not (args.from_review or args.review or args.pilot)),
+                "HISTORY_INPUT", "--reuse-exact 需搭配 --focus，不能同时导入其他审核表")
     validation = name in ("validate", "review") or (name == "run" and args.review)
     need = ("rows","refs","units") if is_build or validation else (
         ("units",) if name == "verify" else ())
+    if name == "review" and CHANGES in (args.focus or ()):
+        require(cfg.old, "FOCUS_PAIR", "changes 需要两版源码，请提供 --old")
+        need += ("old",)
     if name == "verify" and args.prepared:
         from .prepare import prepared_inputs
         result, data, args.package = prepared_inputs(cfg, args, event)
@@ -188,15 +199,25 @@ def dispatch(args, event):
         result["build"] = build(cfg, args, result, data)
     elif validation:
         event("validate")
+        if name == "review" and args.expand_labels:
+            from .labels import expand
+            result["labels"], result["validation"] = expand(cfg.output, result["run"], data,
+                                                           args.expand_labels, args.dry_run)
+            return result
         if name == "review" and args.pilot:
             from .prepare import pilot_path
             args.review = pilot_path(cfg.output, result["run"])
         _, stats = finalize(result["run"], data["rows"], data["refs"], args.review, units=data["units"])
         result["validation"] = stats
         if name == "review" and args.focus:
-            from .focus import focus
+            draft = None
+            if args.reuse_exact:
+                from functools import partial
+                from .history import exact_draft
+                draft = partial(exact_draft, cfg, result["run"], data, args.reuse_exact, args.from_workspace)
             result["focus"] = focus(cfg.output, result["run"], data["rows"], args.focus,
-                                    export=not args.dry_run and args.review is None)
+                                    export=not args.dry_run and args.review is None,
+                                    old=data.get("old"), units=data["units"], draft=draft)
         if name == "review" and args.from_review:
             from .history import suggest
             result["suggestions"] = suggest(cfg, result, data["rows"], args.from_review,
@@ -293,13 +314,27 @@ def human(name, result):
         progress = result["validation"]
         print(f"本次审核后  已选 {progress['selected']}  仍待审 {progress['pending']}  "
               f"有效操作 {progress['review_actions']}  未解释旧记录 {progress['unexplained']}")
+    if "labels" in result:
+        labels = result["labels"]
+        print("按新版原文展开链接标题", labels["expanded"], "处，已校验整表。")
+        if "csv" in labels:
+            print("请复核后用 --review 显式导入", labels["csv"])
     if "focus" in result:
         view = result["focus"]
         print("所选新版目标", dumps(view["decisions"]), "范围外待审", view["outside_pending"])
         print("待审提示（需逐条确认）", dumps(view["hints"]))
+        if "changes" in view:
+            print("增量与补选", dumps(view["changes"]), "其中旧版别处有同文", view["seen_elsewhere"])
+            print("可单填标题的待审行", view["link_labels"]["rows"], "不同标题", view["link_labels"]["distinct"])
+        if "reuse" in view:
+            reuse = view["reuse"]
+            print("可预填决定", dumps(reuse["prefilled"]), "排除", dumps(reuse["excluded"]))
+            print("预填未生效。请先复核副本，已有文件保留原编辑。")
         if "csv" in view:
             print("已保留原副本" if view["file_status"] == "preserved" else "局部审核副本", view["csv"])
             print("编辑后用 --review 显式导入。此表不含旧记录退役项。")
+            if view.get("link_labels", {}).get("rows"):
+                print("只翻链接标题时，填 action=label 和 translation，再用 review --expand-labels 表名。")
     if "suggestions" in result:
         hints = result["suggestions"]
         print(f"历史建议 {hints['count']} 条  上下文变化 {hints['context_changed']} 条  "

@@ -23,6 +23,7 @@ git log --oneline --left-right origin/dev...HEAD
 
 ```sh
 python3 --version
+python3 -B -m unittest discover -s tests -p 'test_history.py' -v
 python3 -B -m unittest discover -s tests -p 'test_lower_names.py' -v
 python3 -B -m unittest discover -s tests -p 'test_undies.py' -v
 python3 -B -m unittest discover -s tests -p 'test_regression.py' -v
@@ -31,7 +32,7 @@ python3 -B -m unittest discover -s tests -p 'test_sampling.py' -k sample_symlink
 node tests/undies.cjs
 ```
 
-前两组检查服装名称及内层槽位。后两组检查同一输入的规则变化、试装包与诊断观测。符号链接测试会尝试创建临时链接，CLI 应以 `LINK_INPUT` 拒绝链接输入。无法创建链接时记录跳过原因。完整回归用 `python3 -B -m unittest discover -s tests -v`。JS 模拟已包含在第二组，单独执行可读到组合数。
+`test_history.py` 覆盖[增量审核](INCREMENTAL.md)、历史表、标题展开和输入变化拒绝。另有服装名称、内层槽位、规则变化、试装与诊断观测。符号链接测试会尝试创建临时链接，CLI 应以 `LINK_INPUT` 拒绝链接输入。无法创建链接时记录跳过原因。完整回归用 `python3 -B -m unittest discover -s tests -v`。JS 模拟已包含在内层槽位测试中，单独执行可读到组合数。
 
 ## 本轮结果与剩余边界
 

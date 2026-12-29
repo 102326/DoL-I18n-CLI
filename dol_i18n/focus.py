@@ -6,8 +6,14 @@ import re
 from collections import Counter, defaultdict
 
 from .common import dumps, require, safe_cell, safe_name, sha
-from .macros import MACRO, display_spans
+from .labels import caption
+from .macros import MACRO, MacroContext, display_spans
+from .matching import identity
 from .review import FIELDS, HARD, template
+from .sources import astrals, codepoint
+
+# A preset, never a source path (all supported paths have an extension).
+CHANGES = ("changes", 1, None)
 
 
 def selector(spec):
@@ -42,8 +48,51 @@ def hint(row):
     return "text"
 
 
-def focus(output, run, rows, selectors, *, export):
+def _hints(rows, units):
+    hints = {r["id"]: hint(r) for r in rows}
+    # An extracted line can be an argument deep inside a multi-line run/set.
+    # Ask the same parser as validation instead of interpreting it as prose.
+    pending = defaultdict(list)
+    for row in rows:
+        if hints[row["id"]] in ("text", "mixed"):
+            pending[row["name"]].append(row)
+    for unit in units:
+        if unit["kind"] != "passage" or unit["name"] not in pending:
+            continue
+        body = unit["body"]
+        macros, extra = MacroContext(body, unit["name"]), astrals(body)
+        for row in pending[unit["name"]]:
+            start = codepoint(extra, row["pos"])
+            if start < 0 or not body.startswith(row["original"], start):
+                hints[row["id"]] = "check"
+                continue
+            frame = macros.around(start, start + len(row["original"]))
+            if frame.left or frame.right or frame.literals is not None:
+                hints[row["id"]] = "mixed" if frame.literals else "check"
+    return hints
+
+
+def _delta(rows, old):
+    """Count occurrence groups before filtering. A repeated addition has no safe winner."""
+    counts = Counter(identity(r) for r in old)
+    prior_text = {r["original"] for r in old}
+    current = Counter(identity(r) for r in rows)
+    result = {}
+    for row in rows:
+        key = identity(row)
+        state = row["state"]
+        if state == "ambiguous" and current[key] > counts[key]:
+            state = "repeat_growth" if counts[key] else "repeat_new"
+        elif state not in ("added", "edited", "moved"):
+            continue
+        result[row["id"]] = (state, counts[key], current[key], row["original"] in prior_text)
+    return result
+
+
+def focus(output, run, rows, selectors, *, export, old=None, units=(), draft=None):
+    delta = _delta(rows, old) if CHANGES in selectors else None
     by_path = defaultdict(set)
+    selectors = [s for s in selectors if s != CHANGES]
     for path, first, last in selectors:
         by_path[path].add((first, last))
     missing = set(selectors)
@@ -51,7 +100,7 @@ def focus(output, run, rows, selectors, *, export):
     outside = 0
     for row in rows:
         path, line = row["path"], row["line"]
-        matched = False
+        matched = delta is not None and row["id"] in delta
         for first, last in by_path.get(path, ()):
             if first <= line and (last is None or line <= last):
                 missing.discard((path, first, last))
@@ -64,14 +113,29 @@ def focus(output, run, rows, selectors, *, export):
             missing=[list(item) for item in selectors if item in missing])
 
     pending = [r for r in chosen if r["decision"] == "review"]
-    hints = {r["id"]: hint(r) for r in pending}
+    hints = _hints(pending, units)
     stats = dict(decisions=dict(Counter(r["decision"] for r in chosen)),
                  hints=dict(Counter(hints.values())), outside_pending=outside)
+    prefix = ["hint"]
+    if delta is not None:
+        prefix += ["change", "old_count", "new_count", "seen_in_old", "link_label"]
+        labels = {r["id"]:label for r in pending if hints[r["id"]] == "mixed" and (label := caption(r))}
+        stats["link_labels"] = dict(rows=len(labels), distinct=len(set(labels.values())))
+        stats["changes"] = dict(Counter(delta[r["id"]][0] if r["id"] in delta else "related"
+                                        for r in chosen))
+        stats["seen_elsewhere"] = sum(seen and not count for _, count, _, seen in delta.values())
+    seed = {}
+    if draft:
+        seed, stats["reuse"] = draft(pending)
+        prefix += ["source_run", "source_review_sha256"]
     if not export or not pending:
         return stats
     # Equivalent and overlapping selections share a sheet. Reopening it must
     # never replace user edits, nor silently apply them on the next invocation.
-    key = sha(dumps(sorted(hints)))[:16]
+    key_data = sorted(hints)
+    if delta is not None or draft:
+        key_data = [key_data, prefix, stats.get("reuse")]
+    key = sha(dumps(key_data))[:16]
     sheet = output / "review" / f"{run[:20]}-focus-{key}.csv"
     stats["csv"] = str(sheet)
     try:
@@ -82,8 +146,19 @@ def focus(output, run, rows, selectors, *, export):
         return stats
     with stream:
         writer = csv.writer(stream)
-        writer.writerow(("hint", *FIELDS))
+        writer.writerow((*prefix, *FIELDS))
         for item in template(run, pending, (), ()):
-            writer.writerow([hints[item["id"]], *(safe_cell(str(item[k])) for k in FIELDS)])
+            uid = item["id"]
+            extra = [hints[uid]]
+            if delta is not None:
+                extra.extend(delta.get(uid, ("related", "", "", "")))
+                extra.append(safe_cell(labels.get(uid, "")))
+            if draft:
+                if uid in seed:
+                    item["action"], item["translation"] = seed[uid]
+                    extra.extend([stats["reuse"]["source_run"], stats["reuse"]["source_review_sha256"]])
+                else:
+                    extra.extend(["", ""])
+            writer.writerow([*extra, *(safe_cell(str(item[k])) for k in FIELDS)])
     stats["file_status"] = "created"
     return stats
