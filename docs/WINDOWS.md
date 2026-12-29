@@ -6,7 +6,7 @@
 
 ## 分槽检查
 
-本节使用 [dev 源码](https://github.com/102326/DoL-I18n-CLI/tree/dev) 的 `scope.3` 规则。在含 `dol-i18n.cmd` 的目录用 PowerShell 执行。复查旧批次无需重新跑完整 `run`。
+本节的分槽功能从 `scope.3` 起可用。在 [dev 源码](https://github.com/102326/DoL-I18n-CLI/tree/dev) 中含 `dol-i18n.cmd` 的目录用 PowerShell 执行。复查旧批次无需重新跑完整 `run`。
 
 **先看旧批次。** 若保留了上次的分析结果，指定含 `manifest.json` 的那一层目录。下面命令不需要源码和 HTML，也不读取后续手填审核表。没有旧批次时直接进行下一步。
 

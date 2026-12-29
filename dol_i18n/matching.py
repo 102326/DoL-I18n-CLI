@@ -420,6 +420,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
         pronouns.reviewed((u.name, u.body, u.host) for u in corpus.units if u.kind == "passage")
         for corpus in (before, after))
     checks = PassageChecks.from_units(map(vars, after.units))
+    old_person = reviewed and pronouns.person_host(map(vars, before.units))
     results = []
     independent = {}
     for row in new.by_id.values():
@@ -473,6 +474,11 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                                                       and prior["host"] in pronouns.COMPILED))
                         and all(v["source"] == "mod" and v["format"] == "typeB" and not v["reason"]
                                 and not (v["raw"].get("js") or v["raw"].get("css")) for v in available))
+            if eligible and row["original"] in pronouns.PERSON_LABELS:
+                # One record in isolation cannot prove the two occurrences.
+                # _resolve_repeats still has to bind both by compiled position.
+                eligible = (old_person and state == "ambiguous" and len(available) == 2
+                            and all(v["filename"] == "text.twee" for v in available))
             errors, proof = checks.inspect(row, variants[0], allow_pronouns=eligible)
             issues.extend(errors)
         branch = None

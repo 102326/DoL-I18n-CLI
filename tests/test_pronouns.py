@@ -30,6 +30,103 @@ def passage(name, body, host="exact"):
     return dict(kind="passage", name=name, body=body, host=host)
 
 
+class PersonLabels(unittest.TestCase):
+    labels = (
+        ('($npcadult is 1 ? "man" : "boy")', '($npcadult is 1 ? "男人" : "男孩")'),
+        ('($npcadult is 1 ? "woman" : "girl")', '($npcadult is 1 ? "女人" : "女孩")'),
+        ('"person"', '"人"'),
+    )
+
+    def setUp(self):
+        # Two occurrences at different UTF-16 offsets. No game assets.
+        self.body = "📚\n"
+        self.entries = []
+        for name in ("personsimple", "person"):
+            self.body += '<<widget "' + name + '">>\n'
+            for a, b in self.labels:
+                original = '<<set _text_output += ' + a + '>>'
+                self.entries.append(dict(entry(original, original.replace(a, b), self.body, "Widgets Text"),
+                                         fileName="text.twee"))
+                self.body += original + "\n"
+            self.body += "<</widget>>\n"
+        self.anchor = dict(passage("Widgets Text", self.body), path="base-system/text.twee", widget=True)
+        pin = patch("dol_i18n.pronouns.WIDGET_SHA256", sha(self.body))
+        pin.start()
+        self.addCleanup(pin.stop)
+
+    def corpus(self, *, widget=True, override=False):
+        c = Corpus("0.1")
+        u = Unit(self.anchor["path"], "passage", "Widgets Text", ":: Widgets Text [widget]", 1,
+                 self.body, self.body, "exact", widget=widget)
+        for i, item in enumerate(self.entries):
+            u.rows.append(dict(id=str(i), original=item["f"], path=u.path, name=u.name, kind=u.kind,
+                               line=i+1, key="", position=item["pos"]-1, pos=item["pos"], host=u.host,
+                               context=u.context, body_hash=u.body_hash))
+        c.add(u)
+        if override:
+            js = 'Macro.delete("personsimple")'
+            c.add(Unit("extra.js", "js", "extra.js", "", 1, js, js, "exact"))
+        return c
+
+    def test_inherit_each_pair_by_position_only(self):
+        for case in ("ok", "one_missing", "name_missing", "untrusted", "old_tag", "new_tag",
+                     "old_override", "new_override"):
+            with self.subTest(case=case):
+                items = [dict(v) for v in reversed(self.entries)]
+                if case == "one_missing":
+                    items.pop()
+                if case == "name_missing":
+                    del items[-1]["fileName"]
+                refs = list(from_mod({"typeB": {STORY: items, OUTPUT: []}}))
+                for i, ref in enumerate(refs):
+                    ref["id"] = "ref-" + str(i)
+                old = self.corpus(widget=case != "old_tag", override=case == "old_override")
+                new = self.corpus(widget=case != "new_tag", override=case == "new_override")
+                rows, _ = compare(old, new, refs, trusted_version=case != "untrusted")
+                got = [r for r in rows if r["decision"] == "auto"]
+                expected = self.entries if case == "ok" else []
+                if case in ("one_missing", "name_missing"):
+                    expected = [v for v in self.entries if v["f"] != self.entries[0]["f"]]
+                self.assertEqual([(r["pos"], r["translation"]) for r in got],
+                                 [(e["pos"], e["t"]) for e in expected])
+                for row in got:
+                    self.assertEqual(row["repeat_count"], 2)
+                    self.assertIn("output", row["pronouns"])
+                if case == "ok":
+                    self.assertEqual(finalize("test", rows, refs, units=[self.anchor])[1]["history"],
+                                     {"retained": 6})
+                    with self.assertRaises(Problem):
+                        finalize("test", rows, refs, units=[dict(self.anchor, widget=False)])
+
+    def test_append_only_and_host_proof(self):
+        data = {"typeB": {STORY: self.entries, OUTPUT: []}}
+        detached, = replay(data).values()
+        self.assertEqual(detached["context_deferred"], 6)
+        after = self.body
+        for item in self.entries:
+            after = after.replace(item["f"], item["t"])
+        target, = replay(data, [self.anchor]).values()
+        self.assertEqual(target["after"], sha(after))
+        for change in ({"host": "source"}, {"widget": False}, {"path": "alias/text.twee"},
+                       {"body": self.body + "!"}):
+            with self.subTest(change=change), self.assertRaises(Problem):
+                replay(data, [dict(self.anchor, **change)])
+        for name in ("person", "personsimple", "set", "print", "if"):
+            with self.subTest(name=name), self.assertRaises(Problem):
+                replay(data, [self.anchor, dict(kind="js", name="x.js", body='Macro.add("'+name+'", {})')])
+        item = self.entries[0]
+        with self.assertRaises(Problem):
+            replay(payload(dict(item, t=item["t"].replace('"男人" : "男孩"', '"男孩" : "男人"'))))
+        for old, new in ((" is 1", " is 0"), ("+=", "to"), ("男孩", "男人"), ("男人", "男孩"),
+                         ("$npcadult", "$npc_named"), ("_text_output", "$description"),
+                         ("男人", "男人<<run f()>>"), (">>", ">><<set $NPCList[$index].intro to 0>>")):
+            with self.subTest(change=new), self.assertRaises(Problem):
+                replay(payload(dict(item, t=item["t"].replace(old, new))))
+        for expr in ("$role", "$description", "$NPCList[$index].type"):
+            with self.subTest(expr=expr), self.assertRaises(Problem):
+                replay(payload(dict(self.entries[2], f='<<set _text_output += '+expr+'>>')))
+
+
 class Pronouns(unittest.TestCase):
     def test_direct_narration_keeps_all_other_calls_and_branch_conditions(self):
         start = '<<if $ready>>\n  '

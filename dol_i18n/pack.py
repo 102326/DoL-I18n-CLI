@@ -68,6 +68,7 @@ def replay(payload, units=None):
         for unit in units:
             lookup[unit["kind"], unit["name"]].append(unit)
     reviewed = pronouns.reviewed_units(u for group in lookup.values() for u in group)
+    person_labels = reviewed and pronouns.person_host(u for group in lookup.values() for u in group)
     lower = lower_names.Context(u for group in lookup.values() for u in group)
     roles = set()
     targets = {}
@@ -103,6 +104,7 @@ def replay(payload, units=None):
                 cursor = start + len(original)
             if macros:
                 errors, _ = check_span(macros, start, original, item["t"],
+                                       person_labels=person_labels,
                                        reviewed=reviewed and u["host"] in pronouns.COMPILED)
             elif key[0] == "js":
                 errors = check_script(key[1], pos, original, item["t"], keys)
@@ -117,10 +119,12 @@ def replay(payload, units=None):
             if body is None and key[0] == "passage" and errors:
                 # A detached ZIP can prove literal structure only. Never use
                 # this branch to approve a translation or verify a project.
-                if pronouns.change(key[1], original, item["t"], errors):
+                if pronouns.change(key[1], original, item["t"], errors, person_labels=True):
                     errors = []
                     deferred += 1
-                elif errors == ["macro"]:
+                # Generic standalone display slots would also accept swapped
+                # or duplicated labels. Keep the known pair checks binding.
+                elif errors == ["macro"] and not (key[1] == pronouns.WIDGETS and original in pronouns.PERSON_LABELS):
                     errors = check(original, item["t"], frame=Frame(passage=key[1], standalone=True))
                     deferred += 1
             require(original and not errors, "UNSAFE_TEXT",

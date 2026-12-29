@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from .audit import macro_overrides
 from .common import sha
 
 
@@ -10,6 +11,7 @@ from .common import sha
 # Re-audit the widgets and their scratch variables before adding another body.
 WIDGET_SHA256 = "1ccc56bf65e64e0b4f936ea552db820d88e709cc3ec1ff065f509fef1c840325"
 WIDGETS = "Widgets Text"
+WIDGET_PATH = "base-system/text.twee"
 COMPILED = ("exact", "trimmed")
 _OPTIONAL = frozenset(("his", "he", "him", "himself", "hes"))
 # These calls may change the selected actor or consume their introduction.
@@ -26,6 +28,16 @@ _EN = re.compile(r"""[A-Za-z0-9 \t.,!?'"“”‘’…\-–—:;()]*""")
 _ZH = re.compile(r"""[\u3400-\u9fff0-9 \t，。！？、：；“”‘’「」『』…—（）·～.,!?'"()\-]*""")
 _GENDER = re.compile("[他她它祂牠男女]")
 _SET = re.compile(r"""<<set _text_output to "([A-Za-z' ]+)">>""")
+# Each line appears once in person and once in personsimple in the pinned
+# passage. Never translate the actor, description, role or selector itself.
+PERSON_LABELS = {
+    '<<set _text_output += ($npcadult is 1 ? "man" : "boy")>>':
+        '<<set _text_output += ($npcadult is 1 ? "男人" : "男孩")>>',
+    '<<set _text_output += ($npcadult is 1 ? "woman" : "girl")>>':
+        '<<set _text_output += ($npcadult is 1 ? "女人" : "女孩")>>',
+    '<<set _text_output += "person">>': '<<set _text_output += "人">>',
+}
+_PERSON_MACROS = frozenset("person personsimple set print if elseif else silently widget".split())
 # Compare the old translation. Never generate a string from this table.
 _WORDS = {
     "he": "他", "his": "他", "him": "他", "he's": "他", "himself": "他自己",
@@ -53,9 +65,24 @@ def reviewed_units(units):
     return reviewed((u["name"], u["body"], u.get("host")) for u in units if u["kind"] == "passage")
 
 
-def change(passage, original, translation, errors):
+def person_host(units):
+    """Additional provenance for the two append sites, after reviewed()."""
+    found = False
+    for unit in units:
+        if unit["kind"] == "passage" and unit["name"] == WIDGETS:
+            if found or unit.get("path") != WIDGET_PATH or not unit.get("widget"):
+                return False
+            found = True
+        elif unit["kind"] == "js" and not _PERSON_MACROS.isdisjoint(macro_overrides(unit["body"])):
+            return False
+    return found
+
+
+def change(passage, original, translation, errors, *, person_labels=False):
     """Describe a possible exception. A detached ZIP can prove only this shape."""
     if errors == ["macro"] and passage == WIDGETS:
+        if person_labels and original in PERSON_LABELS and PERSON_LABELS[original] == translation:
+            return {"output": "person_label"}
         m = _SET.fullmatch(original)
         if m and m[1].lower() in _WORDS and translation == (
                 '<<set _text_output to "' + _WORDS[m[1].lower()] + '">>'):

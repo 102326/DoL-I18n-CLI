@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 import re
 
 from . import pronouns
-from .audit import JS_PART, mask_script
+from .audit import JS_PART, macro_overrides, mask_script
 from .common import require, sha
 from .macros import MACRO, MacroContext
 from .sources import astrals, codepoint, offset16
@@ -14,7 +14,7 @@ from .sources import astrals, codepoint, offset16
 # Exact compiler bodies from 0.5.12.11 and 0.5.12.13. Recheck the constructor,
 # initialization, trimming and the name table before pinning another build.
 TABLE = "clothing-lower.js"
-WIDGET_PATH = "base-system/text.twee"
+WIDGET_PATH = pronouns.WIDGET_PATH
 # In both reviewed builds the same set statements occur in other widgets too.
 # Positions are UTF-16 offsets in the pinned Widgets Text, not package offsets.
 INNER = {
@@ -42,8 +42,6 @@ _ORDERED = _OUTPUT | _RANDOM_DESCRIPTION | {"He", "undies"}
 _INDIRECT = {"capitalise", "beasttype", "bottomsensitivity", "genitalsensitivity",
              "genitalstate", "penissize", "outfitChecks"}
 _DEFINITION = re.compile(r"""<<widget\s+["']?(?:""" + "|".join(sorted(_ORDERED | _INDIRECT)) + r")\b")
-_JS_OVERRIDE = re.compile(
-    r"""\bMacro\s*\.\s*(?:add|delete)\s*\(\s*["'](?P<name>\w+)["']\s*[,)]|""" + JS_PART.pattern, re.M)
 _CALL = re.compile(r"<<([a-zA-Z][a-zA-Z0-9_]*)>>")
 HELPERS = {
     "03-JavaScript/base.js": "5eda8d67937a2a6d743a71fdd01f3e550bab0edcb232bf2f27471744b3a79556",
@@ -223,8 +221,7 @@ class Context:
         for unit in units:
             if unit["kind"] == "js":
                 scripts[unit["name"]].append(unit)
-                if "Macro" in unit["body"]:
-                    overrides.update(m["name"] for m in _JS_OVERRIDE.finditer(unit["body"]) if m["name"])
+                overrides.update(macro_overrides(unit["body"]))
                 continue
             if unit["kind"] != "passage":
                 continue

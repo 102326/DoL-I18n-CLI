@@ -51,4 +51,4 @@ node tests/undies.cjs
 
 **Windows 已接续到 `scope.3`。** [分槽实测](WINDOWS-HANDOFF-2026-12-29.md)已核对两槽的初始化、读取和缺失回退。Mac 按页首步骤核对 `origin/dev` 后再接续，避免在 `scope.2` 上重复实现。新用例在 `test_undies.py`，已包含重复赋值挪位、跨槽、单表漂移和普通包脱离宿主的反例。
 
-接下来可用中性数据检查 `person` 的显示与状态边界。给两名虚构人物各设不同原名和显示名，改变当前人物、是否已介绍及显示名是否存在。分别记录输出、当前人物和介绍标志。先检查能否只替换显示值，保留选人、首次介绍和后续读取。真实定义、译包和游戏效果留在个人 Windows 核实。
+**`scope.4` 已验证称呼。** [人物对照](WINDOWS-HANDOFF-2026-12-29.md#人物称呼)已分开核对显示、选人、首次介绍和缓存读取。Mac 用 `python3 -B -m unittest discover -s tests -p test_pronouns.py -v` 验证中性反例。重点看同一原文缺一处、分支互换、同名覆盖和脱离宿主的检查。真实游戏和汉化包留在个人 Windows。

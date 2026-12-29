@@ -113,7 +113,7 @@ def check_script(name, pos, original, value, keys=None):
     return []
 
 
-def check_span(macros, start, original, value, *, reviewed=False):
+def check_span(macros, start, original, value, *, reviewed=False, person_labels=False):
     """The same occurrence proof is required during analysis, review and replay."""
     end = start + len(original)
     frame = macros.around(start, end)
@@ -121,7 +121,7 @@ def check_span(macros, start, original, value, *, reviewed=False):
     if not errors and lower_names.changed_fragment(macros.body, start, end, value):
         return ["worn_fragment"], None
     if reviewed and errors:
-        proof = pronouns.change(macros.passage, original, value, errors)
+        proof = pronouns.change(macros.passage, original, value, errors, person_labels=person_labels)
         if proof and pronouns.direct_line(macros, start, end, frame):
             return [], proof
     return errors, None
@@ -130,14 +130,16 @@ def check_span(macros, start, original, value, *, reviewed=False):
 class PassageChecks:
     """One index per passage. Never trust a CSV or package to declare its own context."""
 
-    def __init__(self, bodies, *, reviewed=(), keys=None):
+    def __init__(self, bodies, *, reviewed=(), keys=None, person_labels=False):
         self.bodies = dict(bodies)
         self.indices = {}
         self.reviewed = frozenset(reviewed)
+        self.person_labels = person_labels
         self.keys = keys or {}
 
     @classmethod
     def from_units(cls, units):
+        units = list(units)
         passages, keys = [], {}
         for u in units:
             if u["kind"] == "passage":
@@ -146,6 +148,7 @@ class PassageChecks:
                 keys.setdefault(u["name"], set()).update(lower_names.key_positions(u["body"]))
         eligible = pronouns.reviewed_units(passages)
         return cls(((u["name"], u["body"]) for u in passages), keys=keys,
+                   person_labels=eligible and pronouns.person_host(units),
                    reviewed=(u["name"] for u in passages
                              if eligible and u.get("host") in pronouns.COMPILED))
 
@@ -164,6 +167,7 @@ class PassageChecks:
             start = codepoint(extra, row["pos"])
             if start >= 0 and macros.body.startswith(row["original"], start):
                 return check_span(macros, start, row["original"], value,
+                                  person_labels=self.person_labels,
                                   reviewed=allow_pronouns and name in self.reviewed)
         return check(row["original"], value, row["kind"]), None
 

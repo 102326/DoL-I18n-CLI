@@ -29,6 +29,18 @@ JS_PART = re.compile(
 )
 
 
+_JS_OVERRIDE = re.compile(
+    r"""\bMacro\s*\.\s*(?:add|delete)\s*\(\s*["'](?P<name>\w+)["']\s*[,)]|""" + JS_PART.pattern, re.M)
+
+
+def macro_overrides(text):
+    """Literal registrations or removals in supplied scripts, excluding quoted examples."""
+    if "Macro" in text:
+        for match in _JS_OVERRIDE.finditer(text):
+            if match["name"]:
+                yield match["name"]
+
+
 def mask_script(text):
     return JS_PART.sub(lambda m: m.group() if m["quote"] else blank(m), text)
 
