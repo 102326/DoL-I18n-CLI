@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import elision
 from .common import hashfile, require, safe_cell, write_csv
 from .focus import boundaries, display_rows
 from .macros import MACRO, display_spans
@@ -12,6 +13,7 @@ from .review import FIELDS, HARD, decisions, finalize
 from .validation import EMBEDDED, FORMAT, VARIABLE
 
 SLOT = re.compile(r"⟦[1-9][0-9]*⟧")
+ELIDED = re.compile(r"⟦([1-9][0-9]*)省⟧")
 TEXT_TAG = re.compile(r"""</?(?:span|div|br|p|i|b|strong|em|small|u|summary|li|ul|ol|del)\b"""
                       r"""(?:\s+class=(?:"[\w -]*"|'[\w -]*'))?\s*/?>""", re.I)
 FROZEN = re.compile(r"\s*(?:[Hh]e|[Hh]is|[Hh]im|person|[aA]|print|=|-)(?:\s|$)")
@@ -42,14 +44,35 @@ def protected(text):
     return EMBEDDED.sub(lambda _: f"⟦{next(indices)}⟧", text)
 
 
-def _restore(original, value):
+def mixed_address(tokens, possessives=("<<his>>", "<<His>>")):
+    """Possible mixed rendering in the reviewed n branch, not proof of a speaker."""
+    shown = set(tokens)
+    return not shown.isdisjoint(("<<he>>", "<<He>>")) and not shown.isdisjoint(possessives)
+
+
+def _restore(original, value, *, elide=False):
+    hidden = set(ELIDED.findall(value))
+    if elide != bool(hidden):
+        return None
+    value = ELIDED.sub(r"⟦\1⟧", value)
     tokens = _tokens(original)
     if not tokens or SLOT.findall(value) != [f"⟦{i+1}⟧" for i in range(len(tokens))]:
         return None
     values = iter(tokens)
     candidate = SLOT.sub(lambda _: next(values), value)
     # Reject added control syntax, malformed markers and merged identifiers.
-    if safe_cell(candidate) == candidate and _tokens(candidate) == tokens:
+    if safe_cell(candidate) != candidate or _tokens(candidate) != tokens:
+        return None
+    if not elide:
+        return candidate
+    for i, token in enumerate(tokens, 1):
+        if str(i) in hidden:
+            if token not in elision.OUTPUT:
+                return None
+            tokens[i-1] = elision.OUTPUT[token]
+    values = iter(tokens)
+    candidate = SLOT.sub(lambda _: next(values), value)
+    if elision.positions(original, candidate):
         return candidate
     return None
 
@@ -107,26 +130,28 @@ def expand(output, run, data, path, dry_run):
     digest = hashfile(path)
     table = list(decisions(path))
     rows = {r["id"]: r for r in data["rows"]}
-    requested = [rows[d["id"]] for d in table if d["action"].strip().lower() == "slots" and d["id"] in rows]
+    requested = [rows[d["id"]] for d in table
+                 if d["action"].strip().lower() in ("slots", "elide") and d["id"] in rows]
     allowed = display_rows(requested, data["units"], boundaries(requested, data["units"]))[1] if requested else {}
-    count = slots = 0
+    count = slots = elided = 0
     for item in table:
         action = item["action"].strip().lower()
-        if action not in ("slots", "label"):
+        if action not in ("slots", "elide", "label"):
             continue
         uid, value = item["id"], item["translation"]
         require(item["run"] == run, "STALE_REVIEW", "审核表与当前批次不符", 3)
         require(uid in rows, "UNKNOWN_REVIEW", f"未识别审核记录 {uid}", 3)
         row = rows[uid]
-        if action == "slots":
+        if action in ("slots", "elide"):
             original = row["original"]
-            candidate = _restore(original, value)
+            candidate = _restore(original, value, elide=action == "elide")
             require(row["decision"] == "review" and uid in allowed and candidate is not None
                     and not HARD.intersection(row["issues"]) and all(k in item for k in FIELDS)
                     and item.get("protected_text") == safe_cell(protected(original)),
-                    "SLOTS_INVALID", f"{uid} 请按原顺序保留所有编号，不要添加或修改代码", 3)
+                    "SLOTS_INVALID", f"{uid} 请核对编号和顺序，标省须用 elide 并保留人物指代，不能添加代码", 3)
             item.update(action="approve", translation=candidate)
             slots += 1
+            elided += len(ELIDED.findall(value))
             continue
         original, label = row["original"], caption(row)
         require(row["decision"] == "review" and label and item.get("link_label") == safe_cell(label)
@@ -137,13 +162,15 @@ def expand(output, run, data, path, dry_run):
                 "LABEL_INVALID", f"{uid} 只填标题，不能更改链接结构", 3)
         item.update(action="approve", translation=candidate)
         count += 1
-    require(count or slots, "LABEL_EMPTY", "请在要处理的行填 action=label 或 slots 和译文")
+    require(count or slots, "LABEL_EMPTY", "请在要处理的行填 action=label、slots 或 elide 和译文")
     with TemporaryDirectory() as storage:
         temp = Path(storage) / "expanded.csv"
         write_csv(temp, list(table[0]), (r.values() for r in table))
         _, stats = finalize(run, data["rows"], data["refs"], temp, units=data["units"])
         require(hashfile(path) == digest, "REVIEW_CHANGED", "审核表在展开期间发生变化", 3)
         result = dict(expanded=count + slots, slots=slots, source_sha256=digest, sha256=hashfile(temp))
+        if elided:
+            result["elided_slots"] = elided
         if not dry_run:
             dest = output / "review" / f"{run[:20]}-labels-{digest[:16]}.csv"
             dest.parent.mkdir(parents=True, exist_ok=True)

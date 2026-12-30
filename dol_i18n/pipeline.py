@@ -48,7 +48,7 @@ def snapshot(cfg):
     names = {k: getattr(cfg, k).name for k in files if getattr(cfg, k).is_file()}
     rule_files = ("extractors/base", "extractors/javascript", "extractors/twee",
                   "extractors/rules", "extractors/__init__", "audit", "branches", "descriptions", "macros", "pronouns", "sources",
-                  "lower_names", "matching", "dictionary", "validation", "review", "sampling", "diffs", "pipeline", "common")
+                  "elision", "lower_names", "matching", "dictionary", "validation", "review", "sampling", "diffs", "pipeline", "common")
     rule_hash = sha("".join(sha(get_data("dol_i18n", name+".py")) for name in rule_files))
     state = dict(schema=SCHEMA, version=__version__, rules=RULES, rule_sha256=rule_hash, inputs=files,
                  sources=versions, names=names)

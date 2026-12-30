@@ -24,6 +24,12 @@ _REDEFINITION = re.compile(r"""<<widget\s+["']?(?:""" + "|".join(sorted(_PRESERV
 _UNSAFE = re.compile(
     r"text_output|<<(?:widget|silently|capitalise|script|capture|timed|repeat|done|include|"
     r"replace|append|prepend|defer)\b|<(?:script|style|nowiki|code|pre)\b|\"\"\"", re.I)
+_NONPROSE = re.compile(r'<(?:script|style|nowiki|code|pre|textarea)\b|"""', re.I)
+# A missing closer must not make a known container look like a standalone call.
+# Restrict this extra check to explicitly marked display edits.
+_DISPLAY_CONTAINERS = frozenset(
+    "nobr widget addinlineevent silently capture script replace append prepend "
+    "linkappend linkprepend linkreplace done timed repeat type".split())
 _EN = re.compile(r"""[A-Za-z0-9 \t.,!?'"“”‘’…\-–—:;()]*""")
 _ZH = re.compile(r"""[\u3400-\u9fff0-9 \t，。！？、：；“”‘’「」『』…—（）·～.,!?'"()\-]*""")
 _GENDER = re.compile("[他她它祂牠男女]")
@@ -139,11 +145,11 @@ def change(passage, original, translation, errors, *, person_labels=False):
     return {"omitted": [word for word in before if word in missing]}
 
 
-def _narration(macros, start):
+def _narration(macros, start, extra=None):
     """Limit surrounding containers to ordinary control flow, never unknown payloads."""
     body = macros.body
     tags = []
-    close = set()
+    close = set() if extra is None else set(_DISPLAY_CONTAINERS)
     prev = 0
     for a, b in zip(macros.starts, macros.ends):
         if body.find("<<", prev, a) != -1:
@@ -159,20 +165,26 @@ def _narration(macros, start):
     if body.find("<<", prev) != -1:
         return False
     stack = []
+    inside_widget = False
     for pos, name in tags:
         if name.startswith("/"):
             if not stack or stack[-1][1] != name[1:]:
                 return False
             opening, parent = stack.pop()
-            if opening < start < pos and parent not in ("if", "for", "switch", "nobr"):
-                return False
+            if opening < start < pos:
+                if parent not in ("if", "for", "switch", "nobr") and parent not in (extra or ()):
+                    return False
+                if parent == "widget":
+                    inside_widget = True
+                if parent == "addinlineevent" and not any(k == "widget" for _, k in stack):
+                    return False
         elif name in close or name in ("if", "for", "switch", "link", "button"):
             stack.append((pos, name))
-    return not stack
+    return not stack and ("widget" not in (extra or ()) or inside_widget)
 
 
-def direct_line(macros, start, end, frame):
-    """No partial spans, executable strings, hidden output or scratch consumers."""
+def direct_line(macros, start, end, frame, *, display_parents=None):
+    """Check a whole line and its surrounding containers before editing pronouns."""
     body = macros.body
     if frame.left or frame.right or frame.literals is not None:
         return False
@@ -182,11 +194,13 @@ def direct_line(macros, start, end, frame):
         return False
     if frame.passage == WIDGETS:
         return True
-    if _UNSAFE.search(body):
+    # Deleting an old call needs the whole scratch-consumer exclusion. The
+    # opt-in display form keeps every write, even inside a reviewed widget.
+    if (_UNSAFE if display_parents is None else _NONPROSE).search(body):
         return False
     # A visibly plain line can still be inside an outer link, tag or comment.
     for left, right in (("[[", "]]"), ("/*", "*/"), ("/%", "%/"), ("<!--", "-->"),
                         ("{{{", "}}}"), ("<", ">"), ("<<link", "<</link"), ("<<button", "<</button")):
         if body.rfind(left, 0, start) > body.rfind(right, 0, start):
             return False
-    return _narration(macros, start)
+    return _narration(macros, start, display_parents)

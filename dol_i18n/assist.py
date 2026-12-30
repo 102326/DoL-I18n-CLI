@@ -5,11 +5,11 @@ import csv
 import re
 from collections import Counter, defaultdict
 
-from . import descriptions, pronouns
+from . import descriptions, elision, pronouns
 from .common import dumps, hashfile, require, safe_cell, sha
 from .drafts import DRAFT_FIELDS, prioritize, stage
 from .focus import LATIN, boundaries, display_rows, select, visible
-from .labels import caption, outside_label, project, protected, title
+from .labels import _tokens, caption, mixed_address, outside_label, project, protected, title
 from .review import FIELDS, HARD, decisions, template
 from .validation import PassageChecks
 
@@ -154,10 +154,32 @@ def _quality(output, run, rows, chosen, digest, dry_run, guarded):
     exact, _ = _memory(rows, {_key(r) for r in targets}, guarded)
     lines = []
     counts = Counter()
+    # Focus may not include the widget. Look for the actual reviewed n edits
+    # in the whole selection before flagging possible mixed references.
+    possessives = set()
+    for row in rows:
+        if (row["decision"] == "approved" and row["kind"] == "passage"
+                and row["name"] == pronouns.WIDGETS and row["pos"] in pronouns.SHARED):
+            branch, src, value = pronouns.SHARED[row["pos"]]
+            if (branch in ("his:n", "His:n")
+                    and (row["original"], row["translation"]) == (src, value)):
+                possessives.add("<<" + branch.split(":")[0] + ">>")
+    elided_rows = elided_slots = 0
     for row in targets:
-        text, dynamic = visible(row["translation"], row["name"])
+        value = row["translation"]
+        hidden = elision.positions(row["original"], value)
+        if hidden:
+            # The diagnostic echo is accounted for in the reviewed template.
+            # Never strip arbitrary reads of _text_output or merge variants.
+            elided_rows += 1
+            elided_slots += len(hidden)
+            for template in elision.OUTPUT.values():
+                value = value.replace(template, "")
+        text, dynamic = visible(value, row["name"])
         variants = exact.get(_key(row), {})
         flags = []
+        if possessives and mixed_address(_tokens(value), possessives):
+            flags.append("n_mix")
         if dynamic:
             flags.append("dynamic")
         if LATIN.search(text):
@@ -177,6 +199,8 @@ def _quality(output, run, rows, chosen, digest, dry_run, guarded):
                               old_candidate=row["candidates"][0] if "outside_label" in flags else ""))
     qa = dict(checked=len(targets), other_approved=len(approved)-len(targets),
               flagged=len(lines), flags=dict(counts))
+    if elided_rows:
+        qa.update(elided_rows=elided_rows, elided_slots=elided_slots)
     if lines and not dry_run:
         _save(output, run, "qa", digest, list(lines[0]), lines, qa)
     return qa

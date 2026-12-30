@@ -8,7 +8,7 @@ from pkgutil import get_data
 import re
 import zipfile
 
-from . import descriptions, lower_names, pronouns
+from . import descriptions, elision, lower_names, pronouns
 from .common import (OUTPUT, STORY, atomic, dumps, hashfile, members, read_json,
                      require, sha, utf16, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod, typeb
@@ -70,6 +70,7 @@ def replay(payload, units=None):
     reviewed = pronouns.reviewed_units(u for group in lookup.values() for u in group)
     person_labels = reviewed and pronouns.person_host(u for group in lookup.values() for u in group)
     shared = person_labels and pronouns.shared_host(u for group in lookup.values() for u in group)
+    displays = elision.contexts(u for group in lookup.values() for u in group) if shared else {}
     lower = lower_names.Context(u for group in lookup.values() for u in group)
     roles = set()
     targets = {}
@@ -105,6 +106,7 @@ def replay(payload, units=None):
                 cursor = start + len(original)
             if macros:
                 errors, _ = check_span(macros, start, original, item["t"],
+                                       display_parents=displays.get(key[1]),
                                        person_labels=person_labels,
                                        reviewed=reviewed and u["host"] in pronouns.COMPILED)
             elif key[0] == "js":
@@ -137,7 +139,8 @@ def replay(payload, units=None):
             if body is None and key[0] == "passage" and errors:
                 # A detached ZIP can prove literal structure only. Never use
                 # this branch to approve a translation or verify a project.
-                if pronouns.change(key[1], original, item["t"], errors, person_labels=True):
+                if ((key[1] != pronouns.WIDGETS and elision.positions(original, item["t"]))
+                        or pronouns.change(key[1], original, item["t"], errors, person_labels=True)):
                     errors = []
                     deferred += 1
                 # Generic standalone display slots would also accept swapped

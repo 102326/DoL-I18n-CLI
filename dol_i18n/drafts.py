@@ -6,12 +6,12 @@ from collections import Counter
 from difflib import SequenceMatcher
 
 from .common import dumps, hashfile, read_lines, require, safe_cell, sha
-from .labels import SLOT, _restore, _tokens
+from .labels import ELIDED, SLOT, _restore, _tokens, mixed_address
 from .macros import MACRO
 from .validation import FORMAT, TAG, VARIABLE
 
 DRAFT_FIELDS = ("draft_key", "draft_status", "draft_issue", "draft_wording", "draft_edits",
-                "draft_owners", "draft_checks", "draft_slots")
+                "draft_owners", "draft_elisions", "draft_checks", "draft_slots")
 HAN = re.compile(r"[\u3400-\u9fff]")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ud800-\udfff\ufeff]")
 
@@ -85,8 +85,8 @@ def _edits(old, new):
 def _owners(text, roles):
     # A possessive in English may refer to the subject itself. Inserting
     # a non-empty pronoun can change whose object the reader imagines.
-    parts = SLOT.split(text)
-    return " | ".join(f"{parts[i-1][-7:]}⟦{i}⟧{parts[i][:7]}"
+    parts = re.split(r"(⟦[1-9][0-9]*省?⟧)", text)
+    return " | ".join(f"{parts[i*2-2][-7:]}{parts[i*2-1]}{parts[i*2][:7]}"
                       for i, role in enumerate(roles, 1) if role in ("his", "His"))
 
 
@@ -94,24 +94,32 @@ def _apply(row, meta, text, checks):
     if text == "":
         meta.update(draft_status="deferred")
         return
-    restored = _restore(row["original"], text)
+    hidden = ELIDED.findall(text)
+    restored = _restore(row["original"], text, elide=bool(hidden))
     if CONTROL.search(text) or safe_cell(text) != text or not HAN.search(text):
         issue = "text"
     elif restored is None:
         issue = "slots"
     else:
-        issue = ",".join(checks.check(row, restored))
+        issue = ",".join((checks.explicit if hidden else checks.check)(row, restored))
     if issue:
         meta.update(draft_status="rejected", draft_issue=issue)
     else:
         # Re-inserting a token and rewriting the existing Chinese are different
         # tasks. This comparison says nothing about where a token belongs.
         old = "".join(meta["reference_text"].split())
-        new = "".join(SLOT.sub("", text).split())
-        meta.update(draft_status="suggested", suggested_action="slots", suggestion=text,
+        new = "".join(SLOT.sub("", ELIDED.sub("", text)).split())
+        roles = meta["draft_slots"].split(",")
+        # A possible ambiguity in the reviewed n branch. Neither the source
+        # binding nor the actual branch is inferred from proximity.
+        shown = (t for i, t in enumerate(_tokens(row["original"]), 1) if str(i) not in hidden)
+        if checks.shared and mixed_address(shown):
+            meta["draft_checks"] = ",".join(filter(None, (meta.get("draft_checks"), "n_mix")))
+        meta.update(draft_status="suggested", suggested_action="elide" if hidden else "slots", suggestion=text,
+                    draft_elisions=" | ".join(f"⟦{i}省⟧ {roles[int(i)-1]}" for i in hidden),
                     draft_wording="same" if old == new else "changed",
                     draft_edits="" if old == new else _edits(old, new),
-                    draft_owners=_owners(text, meta["draft_slots"].split(",")))
+                    draft_owners=_owners(text, roles))
 
 
 def stage(output, run, batch, answers, stats, checks, dry_run):
@@ -132,6 +140,9 @@ def stage(output, run, batch, answers, stats, checks, dry_run):
         stats["drafts"] = dict(Counter(m["draft_status"] for _, m in batch))
         stats["wording"] = dict(Counter(m["draft_wording"] for _, m in batch if "draft_wording" in m))
         stats["owner_review"] = sum(bool(m.get("draft_owners")) for _, m in batch)
+        elided = sum(len(ELIDED.findall(m.get("suggestion", ""))) for _, m in batch)
+        if elided:
+            stats["elided_slots"] = elided
     if dry_run or not requests:
         return
     data = "".join(dumps(p) + "\n" for p in requests).encode("utf-8")

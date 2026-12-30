@@ -37,12 +37,13 @@
 | --- | --- | --- |
 | 新版按钮 `<<link [[Return\|Hall]]>><<set $phase to 1>><</link>>`，旧译把参数改成了 3 | `label`，填“返回” | 取新版的目标、回调和数值 1，只改按钮文字 |
 | `protected_text` 为 `The ⟦1⟧ is ⟦2⟧ready⟦3⟧.` | `slots`，填 `⟦1⟧已⟦2⟧就绪⟦3⟧。` | `$box.name已<span class="blue">就绪</span>。` |
+| `⟦1⟧ takes ⟦2⟧ hat.` 对应 `He,his`，已确认同一人 | `elide`，填 `⟦1⟧拿起⟦2省⟧帽子。` | 两次调用都保留。第二处只省去核过的称谓，详见[适用范围](ELISION.md) |
 | `Open` 在别处既有“打开”也有“营业中” | 查看例句，未判断清楚时两列都留空 | 保留待审，不能按多数票决定 |
 
 复制编号原样编辑。编号只保护已识别的变量、部分输出宏、占位符和简单标签，不能漏、重复、重排、增加程序片段或改变变量名。译法需要调整顺序时逐句审核。`partial_label` 表示旧标题之外还有中文差异，恢复新版参数可能让其他显示位置留下英文。
 
 ```powershell
-# $edited 是编辑好的累计表。含 label 或 slots 才需要展开
+# $edited 是编辑好的累计表。含 label、slots 或 elide 才需要展开
 .\dol-i18n.cmd review -c $c --expand-sheet $edited
 # $ready 取上一步输出的 CSV。没有简写操作时直接用编辑好的表
 .\dol-i18n.cmd review -c $c --review $ready --assist qa

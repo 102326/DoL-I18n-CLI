@@ -108,7 +108,7 @@ def parser():
             sub.add_argument("--from-workspace", type=Path, help="旧审核表对应的输出目录，内含 runs")
             current = sub.add_mutually_exclusive_group()
             current.add_argument("--expand-sheet", "--expand-labels", dest="expand_labels", type=Path, metavar="CSV",
-                                 help="按新版展开 label 标题或 slots 编号。校验整表后另存可导入副本")
+                                 help="按新版展开 label 标题、slots 编号或 elide 省略稿。校验整表后另存可导入副本")
             current.add_argument("--pilot", action="store_true", help="检查当前批次抽样表的进度")
             current.add_argument("--review", type=Path, help="显式导入本批审核表 CSV/JSONL")
         if name in ("run", "build", "validate"):
@@ -334,6 +334,8 @@ def human(name, result):
     if "labels" in result:
         labels = result["labels"]
         print("按新版原文展开", labels["expanded"], "处，其中编号正文", labels["slots"], "处。已校验整表。")
+        if labels.get("elided_slots"):
+            print("保留调用、按已核中文值省略显示的编号", labels["elided_slots"], "处。")
         if "csv" in labels:
             print("请复核后用 --review 显式导入", labels["csv"])
     if "assist" in result:
@@ -342,6 +344,9 @@ def human(name, result):
             qa = view["qa"]
             print("已批准译文复看", qa["checked"], "有提示", qa["flagged"], dumps(qa["flags"]),
                   "未纳入复看的批准项", qa["other_approved"])
+            if qa.get("elided_rows"):
+                print("上述译文中", qa["elided_rows"], "条有省略，共", qa["elided_slots"],
+                      "个编号。已知模板的异常回显单列，不重复报 dynamic。")
             if "csv" in qa:
                 print("只读线索，需核实实际显示", qa["csv"], qa["file_status"])
         else:
@@ -363,10 +368,12 @@ def human(name, result):
             if "drafts" in view:
                 print("译稿检查", dumps(view["drafts"]), "建议正文与旧参考对比", dumps(view["wording"]))
                 print("建议中需核对 his / His 归属的条数", view["owner_review"])
+                if view.get("elided_slots"):
+                    print("建议省略显示的编号", view["elided_slots"], "处。请逐个核对人物和物主。")
                 print("same 只表示去掉编号和空白后文字一致。仍需核对位置、语义和动态输出。")
             if "csv" in view:
                 print("已保留原副本" if view["file_status"] == "preserved" else "辅助审核副本", view["csv"])
-                print("建议不生效。逐行确认 action 和 translation，label 或 slots 先用 review --expand-sheet 展开。")
+                print("建议不生效。逐行确认 action 和 translation，label、slots 或 elide 先用 review --expand-sheet 展开。")
                 print("用 --review 显式导入累计表，未回答行保持原状态。")
     if "focus" in result:
         view = result["focus"]
