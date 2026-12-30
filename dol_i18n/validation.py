@@ -130,11 +130,12 @@ def check_span(macros, start, original, value, *, reviewed=False, person_labels=
 class PassageChecks:
     """One index per passage. Never trust a CSV or package to declare its own context."""
 
-    def __init__(self, bodies, *, reviewed=(), keys=None, person_labels=False):
+    def __init__(self, bodies, *, reviewed=(), keys=None, person_labels=False, shared=False):
         self.bodies = dict(bodies)
         self.indices = {}
         self.reviewed = frozenset(reviewed)
         self.person_labels = person_labels
+        self.shared = shared
         self.keys = keys or {}
 
     @classmethod
@@ -147,13 +148,23 @@ class PassageChecks:
             elif u["kind"] == "js" and lower_names.CLOTHING.fullmatch(u["name"]):
                 keys.setdefault(u["name"], set()).update(lower_names.key_positions(u["body"]))
         eligible = pronouns.reviewed_units(passages)
+        person_labels = eligible and pronouns.person_host(units)
         return cls(((u["name"], u["body"]) for u in passages), keys=keys,
-                   person_labels=eligible and pronouns.person_host(units),
+                   person_labels=person_labels, shared=person_labels and pronouns.shared_host(units),
                    reviewed=(u["name"] for u in passages
                              if eligible and u.get("host") in pronouns.COMPILED))
 
     def check(self, row, value):
         return self.inspect(row, value)[0]
+
+    def explicit(self, row, value):
+        """Only deliberate decisions may use the extra shared display strings."""
+        errors = self.check(row, value)
+        if (self.shared and row["kind"] == "passage" and row["name"] == pronouns.WIDGETS
+                and row.get("path") == pronouns.WIDGET_PATH
+                and pronouns.shared_edit(row["pos"], row["original"], value, errors)):
+            return []
+        return errors
 
     def inspect(self, row, value, *, allow_pronouns=True):
         name = row["name"]

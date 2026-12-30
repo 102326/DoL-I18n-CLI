@@ -267,6 +267,8 @@ class TranslationAssist(unittest.TestCase):
         self.assertEqual((new["suggested_action"], new["suggestion"]), ("slots", suggestion))
         self.assertEqual(new["draft_key"], record["key"])
         self.assertEqual(new["draft_checks"], "intro,value")
+        self.assertEqual(new["draft_edits"], "「件物品」→「个」")
+        self.assertEqual((new["draft_owners"], returned["owner_review"]), ("", 0))
         self.assertEqual(returned["draft_review"]["without_hints"], 0)
         self.assertEqual(self.cli("validate", "--review", out)["validation"]["review_actions"], 1)
         new.update(action="slots", translation=new["suggestion"])
@@ -277,6 +279,19 @@ class TranslationAssist(unittest.TestCase):
                          '<<He>>有一个<span class="blue">$box.name</span>。')
         self.assertEqual(self.cli(*args, "--answers", answer)["assist"]["file_status"], "preserved")
         self.assertEqual(next(decisions(out))["action"], "slots")
+
+    def test_preserving_words_still_requires_ownership_review(self):
+        self.old_link("Pocket", "<<His>> gloves are in <<his>> pocket.", "手套在口袋里。")
+        args = ["review", "--assist", "drafts"]
+        request, = read_lines(Path(self.cli(*args)["assist"]["requests"]))
+        answer = self.root / "returns.jsonl"
+        write_lines(answer, [dict(key=request["key"], draft="⟦1⟧手套在⟦2⟧口袋里。")])
+        batch = self.cli(*args, "--answers", answer)["assist"]
+        row, = decisions(Path(batch["csv"]))
+        self.assertEqual((row["draft_wording"], row["draft_edits"]), ("same", ""))
+        self.assertEqual(row["draft_owners"], "⟦1⟧手套在 | 手套在⟦2⟧口袋里。")
+        self.assertEqual(batch["owner_review"], 1)
+        self.assertEqual((row["action"], row["translation"]), ("", ""))
 
     def test_untrusted_drafts_cannot_add_logic_or_claim_approval(self):
         self.old_link("Owner", "The $box.name belongs to <<him>>.", "物品有主人。")
@@ -291,7 +306,8 @@ class TranslationAssist(unittest.TestCase):
             out = self.cli(*args, "--answers", answer)["assist"]
             self.assertEqual(out["drafts"], {"rejected" if bad else "deferred": 1})
             row, = decisions(Path(out["csv"]))
-            self.assertFalse(any(row[c] for c in ("action", "translation", "suggestion", "suggested_action")))
+            self.assertFalse(any(row[c] for c in ("action", "translation", "suggestion", "suggested_action",
+                                                  "draft_edits", "draft_owners")))
         requests.write_text("edited\n", encoding="utf-8")
         self.assertEqual(self.cli(*args, code=3)["code"], "DRAFT_EXISTS")
 

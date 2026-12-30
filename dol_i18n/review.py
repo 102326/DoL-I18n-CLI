@@ -148,7 +148,14 @@ def apply(run, rows, refs, path, checks):
         elif action == "approve":
             require(not HARD.intersection(row["issues"]), "TARGET_UNSAFE",
                     f"{key} 存在定位冲突，无法批准", 3)
-            errors = checks.check(row, value)
+            errors = checks.explicit(row, value)
+            # A generated description is checked again with its companion
+            # suffixes in finalize(), after *all* decisions have been read.
+            if errors and checks.shared and value == descriptions.extend(row):
+                errors = []
+            if (checks.shared and descriptions.role_site(row)
+                    and descriptions.role_exact(row["pos"], row["original"], value, errors)):
+                errors = []  # Verify both the donor and the final prefix in finalize().
             require(not errors, "TRANSLATION_INVALID",
                     f"{key} 译文校验失败: {', '.join(errors)}", 3, issues=errors)
             row.update(translation=value, decision="approved")
@@ -159,7 +166,7 @@ def apply(run, rows, refs, path, checks):
 
 def finalize(run, rows, refs, path=None, *, units, history=False):
     roles = set()
-    if not history:
+    if not history or any(r.get("person_description") for r in rows):
         units = list(units)
     if not history and any(r.get("lower_name") for r in rows):
         lower = lower_names.Context(units)
@@ -170,13 +177,20 @@ def finalize(run, rows, refs, path=None, *, units, history=False):
         if r["translation"]:
             # Suggestions only use explicit old approvals. An unrelated auto
             # decision from a superseded rule set must not block that import.
-            errors = [] if history and r["decision"] == "auto" else checks.check(r, r["translation"])
-            if not history and r.get("person_description"):
+            approved = r["decision"] == "approved"
+            errors = [] if history and not approved else (
+                checks.explicit if approved else checks.check)(r, r["translation"])
+            if (approved and checks.shared and descriptions.role_site(r)
+                    and descriptions.role_exact(r["pos"], r["original"], r["translation"], errors)
+                    and r["translation"] == descriptions.role_option(rows, refs)):
+                errors = []
+            if r.get("person_description") and (not history or approved):
                 entries = ((s["pos"], s["original"], s["translation"]) for s in rows
                            if s["kind"] == "passage" and s["name"] == pronouns.WIDGETS)
-                require(r["kind"] == "passage" and r["name"] == pronouns.WIDGETS and r["decision"] == "auto"
+                require(r["kind"] == "passage" and r["name"] == pronouns.WIDGETS
+                        and (not approved or checks.shared)
                         and descriptions.allows(r["pos"], r["original"], r["translation"], errors,
-                                                entries, units, checks.person_labels),
+                                                entries, units, checks.person_labels, other=approved),
                         "TRANSLATION_INVALID", "人物描述缺少匹配的宿主、称呼或显示表达式", 3)
                 errors = []
             if not history and r.get("lower_name"):

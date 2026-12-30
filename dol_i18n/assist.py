@@ -5,16 +5,17 @@ import csv
 import re
 from collections import Counter, defaultdict
 
+from . import descriptions, pronouns
 from .common import dumps, hashfile, require, safe_cell, sha
 from .drafts import DRAFT_FIELDS, prioritize, stage
 from .focus import LATIN, boundaries, display_rows, select, visible
 from .labels import caption, outside_label, project, protected, title
-from .review import FIELDS, decisions, template
+from .review import FIELDS, HARD, decisions, template
 from .validation import PassageChecks
 
 PLAIN = re.compile(r"[A-Za-z][A-Za-z '.,:;!?-]{4,119}")
 DISPLAY = ("memory", "candidate", "write", "repair")
-MODES = ("display", "labels", "slots", "drafts", *DISPLAY, "check", "logic", "script", "blocked", "qa")
+MODES = ("display", "labels", "slots", "drafts", "pronouns", *DISPLAY, "check", "logic", "script", "blocked", "qa")
 COLUMNS = ("queue", "display_text", "action", "translation", "suggested_action", "suggestion", "reference_text",
            "protected_text", "basis", "link_label", "candidate_errors", "source_id", "source", "examples",
            *(k for k in FIELDS if k not in ("action", "translation")))
@@ -201,11 +202,69 @@ def _carried(run, data, path, digest):
     return items
 
 
+def _shared(run, chosen, checks, data):
+    """Keep shared assignments out of the prose/AI queues. Leave the active
+    value untouched, including existing automatic choices, until approved."""
+    if not checks.shared:
+        return
+    for row in chosen:
+        if (row["kind"] != "passage" or row["name"] != pronouns.WIDGETS
+                or row["path"] != pronouns.WIDGET_PATH or row["origin"] != "primary"
+                or row["decision"] not in ("review", "auto") or HARD.intersection(row["issues"])):
+            continue
+        if row["pos"] in pronouns.SHARED:
+            key, original, value = pronouns.SHARED[row["pos"]]
+            if (row["original"] != original or row["translation"] == value
+                    or checks.explicit(row, value)):
+                continue
+        elif descriptions.role_site(row):
+            key = "person:role"
+            value = descriptions.role_option(data["rows"], data["refs"])
+            if not value or not descriptions.role_exact(row["pos"], row["original"], value,
+                                                        checks.check(row, value)):
+                continue
+        elif value := descriptions.extend(row):
+            key = "person:i,n,t"
+        else:
+            continue
+        preview = next(template(run, [dict(row, decision="review")], (), ()))
+        yield dict(preview, queue="pronouns", basis=key, suggested_action="approve", suggestion=value,
+                   source=row["decision"], reference_text=row["translation"] or row["original"])
+
+
+def _call_sites(rows, offers):
+    """Count textual matches across the whole selected dictionary, even under --focus."""
+    names = {o["basis"].split(":")[0] for o in offers}
+    if not names:
+        return {}
+    pattern = re.compile(r"<<(" + "|".join(sorted(names)) + r")(?=\s|>>)")
+    counts = Counter()
+    for row in rows:
+        if (row["kind"] == "passage" and row["name"] != pronouns.WIDGETS
+                and row["decision"] in ("approved", "auto")):
+            counts.update(set(pattern.findall(row["translation"])))
+    for offer in offers:
+        name = offer["basis"].split(":")[0]
+        offer["examples"] = f"其他已选段落译文中有 {counts[name]} 条包含 {name} 调用字样。实际分支需另核。"
+    return {name: counts[name] for name in sorted(names)}
+
+
 def assist(output, run, data, args, digest):
     rows = data["rows"]
     chosen, outside, _ = select(rows, args.focus, data.get("old"))
-    guarded = boundaries(rows, data["units"])
     stats = dict(mode=args.assist, source_sha256=digest, outside_pending=outside)
+    if args.assist == "pronouns":
+        carried = _carried(run, data, args.review, digest)
+        checks = PassageChecks.from_units(data["units"])
+        offers = list(_shared(run, chosen, checks, data))
+        batch = offers[:args.limit or 50]
+        stats.update(shared_host=checks.shared, selected_mentions=_call_sites(rows, offers),
+                     eligible=len(offers), shown=len(batch), carried=len(carried),
+                     queues=dict(Counter(x["source"] for x in offers)))
+        if batch and not args.dry_run:
+            _save(output, run, args.assist, digest, COLUMNS, batch + carried, stats)
+        return stats
+    guarded = boundaries(rows, data["units"])
     if args.assist == "qa":
         require(hashfile(args.review) == digest, "REVIEW_CHANGED", "复查期间审核表发生变化", 3)
         stats["qa"] = _quality(output, run, rows, chosen, digest, args.dry_run, guarded)

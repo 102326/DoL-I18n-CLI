@@ -69,6 +69,7 @@ def replay(payload, units=None):
             lookup[unit["kind"], unit["name"]].append(unit)
     reviewed = pronouns.reviewed_units(u for group in lookup.values() for u in group)
     person_labels = reviewed and pronouns.person_host(u for group in lookup.values() for u in group)
+    shared = person_labels and pronouns.shared_host(u for group in lookup.values() for u in group)
     lower = lower_names.Context(u for group in lookup.values() for u in group)
     roles = set()
     targets = {}
@@ -110,10 +111,21 @@ def replay(payload, units=None):
                 errors = check_script(key[1], pos, original, item["t"], keys)
             else:
                 errors = check(original, item["t"], key[0])
+            if (key == ("passage", pronouns.WIDGETS) and (body is None or shared)
+                    and pronouns.shared_edit(pos, original, item["t"], errors)):
+                errors = []
+                deferred += int(body is None)
+            if (key == ("passage", pronouns.WIDGETS) and (body is None or shared)
+                    and descriptions.role_exact(pos, original, item["t"], errors)
+                    and descriptions.has_prefix(entries)):
+                errors = []
+                deferred += int(body is None)
             if errors and key == ("passage", pronouns.WIDGETS) and original == descriptions.PREFIX:
                 items = ((e["pos"], e["f"], e["t"]) for e in entries)
                 hosts = None if body is None else lookup[("passage", descriptions.GENERATION)]
-                if descriptions.allows(pos, original, item["t"], errors, items, hosts, person_labels):
+                other = descriptions.exact(pos, original, item["t"], other=True)
+                if descriptions.allows(pos, original, item["t"], errors, items, hosts,
+                                       shared if other else person_labels, other=other):
                     errors = []
                     deferred += int(body is None)
             if errors:
@@ -129,8 +141,10 @@ def replay(payload, units=None):
                     errors = []
                     deferred += 1
                 # Generic standalone display slots would also accept swapped
-                # or duplicated labels. Keep the known pair checks binding.
-                elif errors == ["macro"] and not (key[1] == pronouns.WIDGETS and original in pronouns.PERSON_LABELS):
+                # labels or an edit to a different occurrence of "them".
+                elif errors == ["macro"] and not (key[1] == pronouns.WIDGETS and (
+                        original in pronouns.PERSON_LABELS or
+                        any(original == src for _, src, _ in pronouns.SHARED.values()))):
                     errors = check(original, item["t"], frame=Frame(passage=key[1], standalone=True))
                     deferred += 1
             require(original and not errors, "UNSAFE_TEXT",

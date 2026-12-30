@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from difflib import SequenceMatcher
 
 from .common import dumps, hashfile, read_lines, require, safe_cell, sha
 from .labels import SLOT, _restore, _tokens
 from .macros import MACRO
 from .validation import FORMAT, TAG, VARIABLE
 
-DRAFT_FIELDS = ("draft_key", "draft_status", "draft_issue", "draft_wording", "draft_checks", "draft_slots")
+DRAFT_FIELDS = ("draft_key", "draft_status", "draft_issue", "draft_wording", "draft_edits",
+                "draft_owners", "draft_checks", "draft_slots")
 HAN = re.compile(r"[\u3400-\u9fff]")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ud800-\udfff\ufeff]")
 
@@ -69,6 +71,25 @@ def _answers(path, keys):
     return result, digest
 
 
+def _edits(old, new):
+    """Show small changes in visible wording. Never infer slot placement from a diff."""
+    if max(len(old), len(new)) > 512:
+        return "长句，请对照全文"
+    parts = []
+    for op, a, b, c, d in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if op != "equal":
+            parts.append(f"「{old[a:b]}」→「{new[c:d]}」")
+    return " | ".join(parts)
+
+
+def _owners(text, roles):
+    # A possessive in English may refer to the subject itself. Inserting
+    # a non-empty pronoun can change whose object the reader imagines.
+    parts = SLOT.split(text)
+    return " | ".join(f"{parts[i-1][-7:]}⟦{i}⟧{parts[i][:7]}"
+                      for i, role in enumerate(roles, 1) if role in ("his", "His"))
+
+
 def _apply(row, meta, text, checks):
     if text == "":
         meta.update(draft_status="deferred")
@@ -85,9 +106,12 @@ def _apply(row, meta, text, checks):
     else:
         # Re-inserting a token and rewriting the existing Chinese are different
         # tasks. This comparison says nothing about where a token belongs.
-        same = "".join(SLOT.sub("", text).split()) == "".join(meta["reference_text"].split())
+        old = "".join(meta["reference_text"].split())
+        new = "".join(SLOT.sub("", text).split())
         meta.update(draft_status="suggested", suggested_action="slots", suggestion=text,
-                    draft_wording="same" if same else "changed")
+                    draft_wording="same" if old == new else "changed",
+                    draft_edits="" if old == new else _edits(old, new),
+                    draft_owners=_owners(text, meta["draft_slots"].split(",")))
 
 
 def stage(output, run, batch, answers, stats, checks, dry_run):
@@ -107,6 +131,7 @@ def stage(output, run, batch, answers, stats, checks, dry_run):
             _apply(row, meta, replies[meta["draft_key"]], checks)
         stats["drafts"] = dict(Counter(m["draft_status"] for _, m in batch))
         stats["wording"] = dict(Counter(m["draft_wording"] for _, m in batch if "draft_wording" in m))
+        stats["owner_review"] = sum(bool(m.get("draft_owners")) for _, m in batch)
     if dry_run or not requests:
         return
     data = "".join(dumps(p) + "\n" for p in requests).encode("utf-8")

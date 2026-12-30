@@ -96,7 +96,7 @@ def parser():
         if name == "review":
             from .assist import MODES
             sub.add_argument("--assist", nargs="?", const="display", choices=MODES,
-                             help="按显示内容分批。可用 --review 接续本批决定，qa 只复查已批准译文")
+                             help="用 --review 接续本批决定。pronouns 单列共享指代输出，qa 复查已批准译文")
             sub.add_argument("--limit", type=int, help="辅助表新增行数，默认 50，不截断已确认决定")
             sub.add_argument("--answers", type=Path, metavar="JSONL",
                              help="用 --assist drafts 回收本批编号译稿，逐行校验，只填建议")
@@ -345,7 +345,14 @@ def human(name, result):
             if "csv" in qa:
                 print("只读线索，需核实实际显示", qa["csv"], qa["file_status"])
         else:
-            print("选区内待审", dumps(view["queues"]), "范围外待审", view["outside_pending"])
+            if "shared_host" in view:
+                if view["shared_host"]:
+                    print("共享指代建议按原状态分组", dumps(view["queues"]), "。留空沿用现状。请核对影响所有调用方的改动。")
+                    print("其他已选段落译文中出现同名调用的条数", dumps(view["selected_mentions"]), "。实际分支需另核。")
+                else:
+                    print("未核实唯一且无已知覆盖的共享人物定义，不生成建议。")
+            else:
+                print("选区内待审", dumps(view["queues"]), "范围外待审", view["outside_pending"])
             print("符合筛选", view["eligible"], "本次列出", view["shown"], "沿用已有操作", view["carried"])
             if "draft_review" in view:
                 triage = view["draft_review"]
@@ -355,11 +362,12 @@ def human(name, result):
                 print("本地编号文案", view["requests"], "。保留原选区和审核输入，用 --answers 交回 key、draft 两列 JSONL。")
             if "drafts" in view:
                 print("译稿检查", dumps(view["drafts"]), "建议正文与旧参考对比", dumps(view["wording"]))
+                print("建议中需核对 his / His 归属的条数", view["owner_review"])
                 print("same 只表示去掉编号和空白后文字一致。仍需核对位置、语义和动态输出。")
             if "csv" in view:
                 print("已保留原副本" if view["file_status"] == "preserved" else "辅助审核副本", view["csv"])
                 print("建议不生效。逐行确认 action 和 translation，label 或 slots 先用 review --expand-sheet 展开。")
-                print("用 --review 显式导入累计表，未回答行继续待审。")
+                print("用 --review 显式导入累计表，未回答行保持原状态。")
     if "focus" in result:
         view = result["focus"]
         print("所选新版目标", dumps(view["decisions"]), "范围外待审", view["outside_pending"])

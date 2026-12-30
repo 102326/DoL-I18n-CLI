@@ -118,6 +118,12 @@
 
 [实现](../dol_i18n/descriptions.py)只允许固定位置、模板与词表。带宿主的验包另核两处定义和配套称呼。独立 ZIP 不能证明来源和运行效果，相关条目仍属 `context_deferred`。查看 `rows.jsonl` 的 `person_description` 可追到四条来源记录，`refs` 仍只绑定被改写的旧读点。新版本需重新核对，不能只换摘要。
 
+### 另行审核的共享人物输出
+
+`scope.6` 保持上面的自动规则。`review --assist pronouns` 单列几个[共享显示位置](SHARED-OUTPUTS.md)，其中可能包含已有自动值的位置。只有审核决定可以启用新例外，`--answers` 仍只供 `drafts` 使用。换规则后应重建批次，并按[增量流程](INCREMENTAL.md)核对旧审核成果。不要直接改表中的 `run`。
+
+主体是已核的 `base-system/text.twee` 中唯一启用的 `Widgets Text`。除旧检查外，已知的脚本直接覆盖、正文或位置变化均会影响新建议。五处简单修改按 UTF-16 位置、原句和输出配对。普通描述的扩展要求原自动映射仍有效。职业显示另核旧包中已绑定的 TypeB 供词行、标题表和最终表达式的摘要，只读指定的字面量。它依赖最终仍选中的描述前缀及其配套称呼，不能脱离前缀单独装入。项目审核核实来源，独立验包只能验证规定的形式和组合。
+
 ### 下装中文名和显示回退
 
 旧汉化包会在下装数据里追加 `cn_name_cap`，部分正文再从当前穿着的下装读取它。若只替换正文，旧物品可能没有该字段。若直接替换英文名，原有比较或查找可能受影响。当前仅核对了 0.5.12.11 和 0.5.12.13 的这条路径。
@@ -264,6 +270,7 @@
 `review --assist [模式] --review 表` 先按原合同校验整表，再基于已选结果提供参考。可省略 `--review` 从初始分析开始。不能同时使用 `--pilot`、`--reuse-exact`、`--from-review` 或展开操作。`--limit` 只接受正整数且只限制辅助审核的新行。各模式与复现步骤见[翻译辅助指南](ASSIST.md)。
 
 - `result.validation` 仍是本次输入审核表实际生效的全批进度。`result.assist.queues` 和 `bases` 统计模式筛选前的选区，`eligible` 是模式匹配数，`shown` 是本次新行数，`carried` 是随表带回的有效操作数。`source_sha256` 对应输入审核表。`csv` 仅在有新行且非预演时给出。复用文件不会覆盖编辑。
+- `--assist pronouns` 另按原状态统计 `queues`，没有 `bases`。`shared_host` 只反映共享定义及已知覆盖检查。`selected_mentions` 对候选涉及的宏按名称统计，跳过共享定义所在单元。同一条译文多次提到同名宏只计一次，多个宏之间的计数可以重叠。
 - `suggested_action`、`suggestion` 和 `reference_text` 不作为输入决定。译文记忆只看当前批次已通过校验的自动结果和批准项。相同标题只提取标题，完整原句按精确文本查找。多译法保留对照，近似文本不自动选译。脚本和定位错误不提供正文建议。
 - `review --expand-sheet 编辑表.csv` 与 `--expand-labels` 共用入口。`slots` 从本批原文恢复编号内容，重查位置、结构和整表。拒绝错误的编号、改变标记和脚本内伪造的编号正文。`result.labels.expanded` 是本次展开总数，`slots` 是其中的编号正文数。用 `result.labels.csv` 接续。
 - `--assist qa` 需要显式 `--review` 且不接受 `--limit`。`result.assist.qa` 报告复查范围、提示行数和各类提示数，同一行可能有多种提示。仅供复查，无 `action` 列，不能导入。

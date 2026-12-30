@@ -38,6 +38,29 @@ PERSON_LABELS = {
     '<<set _text_output += "person">>': '<<set _text_output += "人">>',
 }
 _PERSON_MACROS = frozenset("person personsimple set print if elseif else silently widget".split())
+# Explicit review options, indexed in the pinned compiled UTF-16 passage.
+# In particular, the third "them" belongs to another widget. The case and
+# position are part of the proof. Never consult the gender of actor zero.
+SHARED = {
+    25492: ("his:n", '<<set _text_output to "the">>', '<<set _text_output to "对方">>'),
+    27718: ("He:intro", '<<person>><<set _text_output to "The " + _text_output>>',
+            '<<person>><<set _text_output to  "" + _text_output>>'),
+    28792: ("His:n", '<<set _text_output to "The">>', '<<set _text_output to "对方">>'),
+    31020: ("him:n", '<<set _text_output to "them">>', '<<set _text_output to "对方">>'),
+    31081: ("him:t", '<<set _text_output to "them">>', '<<set _text_output to "他们">>'),
+}
+
+
+def shared_host(units):
+    """Additional script check, after reviewed_units() and person_host()."""
+    names = {"his", "His", "him", "He", "he", "capitalise", "personselect"}
+    return all(names.isdisjoint(macro_overrides(u["body"])) for u in units if u["kind"] == "js")
+
+
+def shared_edit(pos, original, translation, errors):
+    return errors == ["macro"] and pos in SHARED and SHARED[pos][1:] == (original, translation)
+
+
 # Compare the old translation. Never generate a string from this table.
 _WORDS = {
     "he": "他", "his": "他", "him": "他", "he's": "他", "himself": "他自己",
