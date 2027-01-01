@@ -566,3 +566,20 @@ python -B -X utf8 tools/audit_routes.py @pair $out "$out/indexed.jsonl" "$out/re
 - 原累计表在本选区没有已填决定。隔行模拟 518 accept、517 approve（候选原值）、517 skip，其余 1,551 条留空。真实 CLI --review 加 --dry-run 校验，另在临时目录用同一批 3,103 行、对应单元调用 assist 写出并重新导入。1,552 个决定逐项相同，396 个混合已审和留空的组没有扩散，493 组仍需处理。换批、改候选、改相邻提示、插入执行宏均拒绝。复用是已有同批能力，不能算成对旧工具新增的节约。
 - 社区对照 3,095 同译，8 条异译来自 8 个组（共 262 行），6 个用字、1 个助词、1 个服装术语差异。即使以首条同译为条件，沿用整组仍会带入 7 个异译。没有自动批准，不能据同译认定中文正确。Windows 一次缓存命中，生成最终表 17.49 秒，接续模拟 dry-run 17.93 秒，均不含上游索引生成。两者操作不同，不作性能对照。没有人工计时数据。
 - 本机 work/m2a 下 summary.json、review.jsonl、final.json、resume.json、replay.py、replay.txt、tests.log。SIMULATION-ONLY.csv 仅供本轮验证。测试夹具初版重用了已有 Weather 名称，另曾混入无候选新增行，修正后完整测试 269 项，跳过 1，无失败。下一轮建议用未审的互不重叠等难度分组交替做人工计时，记录查源码次数、修改、暂缓及复核错误。
+
+## M2 第二轮
+
+[三版审核复用与首版取舍报告](M2-CROSS-VERSION-REVIEW.md)。固定旧表 ff49d8280ff244d6，复用历史分析和当前 M1 最终试验包。先运行 review，另存 JSON 回执。核对脚本只读本地资料，检查中间版、旧记录、来源、目标、试验包及参照覆盖。当前试验包不是第一组试验词典的连续升级。新版参照 SHA-256 应与 M2 第一轮相同。
+
+~~~powershell
+$c = "work/next138/pair.json"
+$sheet = "work/assist/approved.csv"
+$workspace = "work/assist/full/.dol-i18n"
+$receipt = "work/m2b/baseline.json"
+# 首次运行时用空目录中的新文件接收输出
+.\dol-i18n.cmd review -c $c --from-review $sheet --from-workspace $workspace --json | Out-File -Encoding utf8 -NoClobber $receipt
+$game = Join-Path (Split-Path $c) (Get-Content $c -Raw | ConvertFrom-Json).new_host
+python -B -X utf8 tools/audit_history.py $receipt $sheet $workspace work/m1r/guard.json $game work/next138/ModI18N-0.5.13.8-chs-auto-nightly.mod.zip
+~~~
+
+本机 work/m2b 的 baseline.json、negative.json、final.txt、recheck.py、recheck.txt 和 tests.log。三版源码逐文件核对 902、902、927 项（含版本文件），编译 HTML 与旧包 SHA-256 摘要相符。核对 64 条建议的来源、目标、译文和标记。输出 candidate strata 键依次为上下文变化、候选冲突、同偏移且宿主精确或裁剪匹配、有候选。末尾各行依次列上下文变化、候选冲突、相对历史译文的试验包结果、社区结果、条数。12 条空候选另以临时数据验证 apply，未执行完整构建。历史测试 13 项通过。M2 本轮不改生产判定、不签发审批。
