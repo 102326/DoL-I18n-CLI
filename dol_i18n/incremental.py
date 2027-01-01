@@ -109,7 +109,6 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
-    food = {}
     descriptions = {}
     feats = {}
     omissions = {}
@@ -181,9 +180,8 @@ def deliver(cfg, result, data):
             feats = feat_rows(pins[:3], before, after, old, data, ledger, baseline, hints=True)
             from .clothing_description import recover as clothing_rows
             descriptions = clothing_rows(pins[:3], before, after, old, data, ledger, baseline)
-            from .food_names import recover as food_rows
-            food = food_rows(pins[:3], before, after, old, data, ledger, baseline)
-            if feats or descriptions or food:
+            # Keep food labels out of default migration: both filters search the English forms.
+            if feats or descriptions:
                 # portable() shares the strict script list until the first JS addition.
                 scripts = list(value["typeB"][OUTPUT])
                 for k, (item, proof) in feats.items():
@@ -192,9 +190,6 @@ def deliver(cfg, result, data):
                 for k, (item, _) in descriptions.items():
                     scripts.append(item)
                     candidates[k] = {"flags": ["clothing_description"]}
-                for k, (item, proof) in food.items():
-                    scripts.append(item)
-                    candidates[k] = {"flags": ["food_"+proof["field"]]}
                 value["typeB"][OUTPUT] = sorted(scripts, key=lambda r: (r["fileName"], r["pos"]))
     actual = locate(value, after, legacy=False)
     require(all(k in actual and actual[k][0] == v[0] for k, v in baseline.items()),
@@ -231,8 +226,6 @@ def deliver(cfg, result, data):
     stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
     if any(proof["mode"] == "outside_link" for _, proof in visible.values()):
         stem = "incremental-m1r-"
-    elif food:
-        stem = "incremental-m1p-"
     elif descriptions:
         stem = "incremental-m1o-"
     elif feats:
@@ -292,9 +285,6 @@ def deliver(cfg, result, data):
         if choices:
             write_lines(stage/"choices.jsonl", (proof for _, proof in choices.values()))
             meta.update(choice_entries=len(choices), choices_sha256=hashfile(stage/"choices.jsonl"))
-        if food:
-            write_lines(stage/"food.jsonl", (proof for _, proof in food.values()))
-            meta.update(food_entries=len(food), food_sha256=hashfile(stage/"food.jsonl"))
         if descriptions:
             write_lines(stage/"descriptions.jsonl", (proof for _, proof in descriptions.values()))
             meta.update(description_entries=len(descriptions), descriptions_sha256=hashfile(stage/"descriptions.jsonl"))
@@ -313,7 +303,6 @@ def deliver(cfg, result, data):
         if dest.exists():
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
                     and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
-                    and (not food or hashfile(dest/"food.jsonl") == meta["food_sha256"])
                     and (not descriptions or hashfile(dest/"descriptions.jsonl") == meta["descriptions_sha256"])
                     and (not feats or hashfile(dest/"feats.jsonl") == meta["feats_sha256"])
                     and (not omissions or hashfile(dest/"omissions.jsonl") == meta["omissions_sha256"])
@@ -328,8 +317,6 @@ def deliver(cfg, result, data):
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
-    if food:
-        meta["food"] = str(dest/"food.jsonl")
     if descriptions:
         meta["descriptions"] = str(dest/"descriptions.jsonl")
     if feats:

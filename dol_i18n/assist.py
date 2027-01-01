@@ -210,7 +210,7 @@ def _carried(run, data, path, digest):
     if not path:
         return []
     actions = {d["id"]: (d["action"].strip().lower(), d.get("translation", ""))
-               for d in decisions(path) if d.get("action", "").strip()}
+               for d in decisions(path) if d.get("action", "").strip().lower() not in ("", "defer")}
     require(hashfile(path) == digest, "REVIEW_CHANGED", "接续期间审核表发生变化", 3)
     # Rebuild the original preview even for compact JSONL input. Do not
     # propagate edited suggestion columns or blank rows into the next batch.

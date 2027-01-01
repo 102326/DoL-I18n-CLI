@@ -9,7 +9,7 @@ from .common import (hashfile, read_json, read_lines, require, safe_cell,
                      sha, write_csv, write_lines)
 from .matching import identity
 from .pipeline import checked, snapshot
-from .review import HARD, decisions, finalize
+from .review import HARD, code_fingerprint, decisions, finalize
 from .validation import PassageChecks
 
 FIELDS = ("path", "kind", "name", "line", "original", "suggestion", "context_changed",
@@ -52,7 +52,7 @@ def _file_pair(state, path):
 def _evidence(row, refs):
     # ref-N is local to an extraction scope. Keep the original index, binding,
     # candidates, context and every other field from the actual input.
-    evidence = {k: v for k, v in row.items() if k not in ("translation", "decision", "refs")}
+    evidence = {k: v for k, v in row.items() if k not in ("translation", "decision", "refs", "code_fingerprint")}
     evidence["refs"] = [{k: v for k, v in refs[uid].items() if k != "id"} for uid in row["refs"]]
     return evidence
 
@@ -99,7 +99,7 @@ def exact_draft(cfg, run, data, path, workspace, pending):
             if row["refs"] or row["candidates"]:
                 excluded["linked_skip"] += 1
                 continue
-            seed[row["id"]] = ("skip", "")
+            seed[row["id"]] = ("non_translatable" if old.get("code_fingerprint") else "skip", "")
         else:
             value = old["translation"]
             if ("ambiguous" in row["issues"] or safe_cell(value) != value or checks.check(row, value)):
@@ -121,6 +121,26 @@ def suggest(cfg, result, current, path, workspace, dry_run, *, units):
     targets = defaultdict(list)
     for row in current:
         targets[identity(row)].append(row)
+    inherited = []
+    code_counts = Counter()
+    for old in prior:
+        fp = old.get("code_fingerprint")
+        if not fp:
+            continue
+        key = identity(old)
+        matches = targets.get(key, ())
+        if not matches:
+            code_counts["missing"] += 1
+        elif len(matches) != 1 or counts[key] != 1:
+            code_counts["ambiguous"] += 1
+        elif matches[0]["decision"] != "review" or code_fingerprint(matches[0], checks) != fp:
+            code_counts["blocked"] += 1
+        else:
+            row = matches[0]
+            inherited.append(dict(run=result["run"], id=row["id"], action="non_translatable",
+                                  translation="", original=row["original"], name=row["name"], path=row["path"],
+                                  source_run=run, source_id=old["id"], source_review_sha256=digest,
+                                  code_fingerprint=fp))
     suggestions = []
     excluded = Counter()
     for old in prior:
@@ -156,11 +176,19 @@ def suggest(cfg, result, current, path, workspace, dry_run, *, units):
     directory = cfg.output / "suggestions" / result["run"][:20]
     stem = run[:20] + "-" + digest[:16]
     csv_path, json_path = directory/(stem+".csv"), directory/(stem+".jsonl")
+    code_path = directory/(stem+"-code-"+sha(str(inherited))[:16]+".jsonl")
     if not dry_run:
+        if inherited:
+            if code_path.exists():
+                require(list(read_lines(code_path)) == inherited, "CODE_DRAFT_CHANGED",
+                        "非显示指令草稿已修改，请先另存，未覆盖", 3)
+            else:
+                write_lines(code_path, inherited)
         write_lines(json_path, suggestions)
         write_csv(csv_path, FIELDS, ([safe_cell(str(item[k])) for k in FIELDS]
                                      for item in suggestions))
-    return dict(count=len(suggestions), excluded=dict(excluded), source_run=run,
+    return dict(code_count=len(inherited), code_excluded=dict(code_counts),
+                code_draft=str(code_path) if inherited else "", count=len(suggestions), excluded=dict(excluded), source_run=run,
                 context_changed=sum(item["context_changed"] for item in suggestions),
                 conflicts=sum(item["candidate_conflict"] for item in suggestions),
                 csv=str(csv_path), jsonl=str(json_path), persisted=not dry_run)

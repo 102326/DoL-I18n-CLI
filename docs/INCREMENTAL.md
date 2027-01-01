@@ -583,3 +583,7 @@ python -B -X utf8 tools/audit_history.py $receipt $sheet $workspace work/m1r/gua
 ~~~
 
 本机 work/m2b 的 baseline.json、negative.json、final.txt、recheck.py、recheck.txt 和 tests.log。三版源码逐文件核对 902、902、927 项（含版本文件），编译 HTML 与旧包 SHA-256 摘要相符。核对 64 条建议的来源、目标、译文和标记。输出 candidate strata 键依次为上下文变化、候选冲突、同偏移且宿主精确或裁剪匹配、有候选。末尾各行依次列上下文变化、候选冲突、相对历史译文的试验包结果、社区结果、条数。12 条空候选另以临时数据验证 apply，未执行完整构建。历史测试 13 项通过。M2 本轮不改生产判定、不签发审批。
+
+## M2 第三轮
+
+[检索回退、代码指令继承与 516 条低风险试验](M2-GREEN-PILOT.md)。已撤回 M1 第十六轮在默认兼容试验包额外加入的 190 条食物映射，市场英文分词恢复 405/405。当前共同位置 123,802/203,450。历史包与统计保留作对照。AI 稿未入包，暂停放量。审核动作见 [非显示指令与暂缓](CONTRACT.md#非显示指令与暂缓)。

@@ -415,6 +415,10 @@ def human(name, result):
         hints = result["suggestions"]
         print(f"历史建议 {hints['count']} 条  上下文变化 {hints['context_changed']} 条  "
               f"与候选有差异 {hints['conflicts']} 条  排除 {dumps(hints['excluded'])}")
+        if hints.get("code_count"):
+            print("非显示指令可继承", hints["code_count"], "排除", dumps(hints["code_excluded"]))
+            if hints["persisted"]:
+                print("非显示专用草稿，使用 --review 显式接续，已有累计表时不要覆盖", hints["code_draft"])
         if hints["persisted"]:
             print("只读参考", hints["csv"])
             print("如需采用，请在本批审核副本用 approve 明确填写译文。")

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import csv
+import re
 from collections import Counter, defaultdict
 
-from .common import (Problem, read_lines, require, safe_cell, utf16, write_csv,
+from .common import (Problem, dumps, sha, read_lines, require, safe_cell, utf16, write_csv,
                      write_lines)
 from . import descriptions, lower_names, pronouns
 from .matching import account
@@ -13,6 +14,30 @@ from .validation import PassageChecks
 FIELDS = ("run", "id", "action", "translation", "path", "name", "line", "original",
           "previous", "candidates", "issues", "before_context", "after_context")
 HARD = {"target_collision", "host_mismatch", "unsupported_target"}
+
+
+# A negative translation decision is reusable only for whole, non-display
+# operations. Quoted assignment values, nested calls and expressions stay out.
+_STORE = r"(?:[$_][A-Za-z]\w*|Links)(?:\.[a-zA-Z_]\w*|\[\d+\])*"
+_OPERATION = re.compile(
+    rf'(?:<<set {_STORE} to (?:{_STORE}|true|false|\d+)>>|'
+    r'<<case "[A-Za-z_][A-Za-z_0-9]*">>|<<run [A-Za-z_]\w*\(\)>>)')
+
+
+def code_fingerprint(row, checks):
+    from .sources import astrals, codepoint, offset16
+    f = row["original"]
+    if (row["kind"] != "passage" or row["origin"] != "primary" or row["refs"]
+            or row["host"] not in ("trimmed", "exact") or row["candidates"]
+            or HARD.intersection(row["issues"]) or not _OPERATION.fullmatch(f)):
+        return None
+    body = checks.bodies.get(row["name"], "")
+    extra = astrals(body)
+    i = codepoint(extra, row["pos"])
+    if (i < 0 or offset16(extra, i) != row["pos"] or not body.startswith(f, i)
+            or body[body.rfind("\n", 0, i)+1:i].strip() or body[i+len(f):].split("\n", 1)[0].strip()):
+        return None
+    return sha(dumps(["code-v1", row["path"], row["kind"], row["name"], f]))
 
 
 def template(run, rows, refs, ledger):
@@ -137,6 +162,15 @@ def apply(run, rows, refs, path, checks):
                                  before_context=row.get("before_context", ""),
                                  after_context=row.get("after_context", ""),
                                  candidates=" | ".join(row["candidates"])), csv_file)
+        if action == "defer":
+            require(not value and row["decision"] == "review", "BAD_DEFER", "暂缓只用于未决行，译文留空", 3)
+            continue
+        if action == "non_translatable":
+            fingerprint = code_fingerprint(row, checks)
+            require(not value and row["decision"] == "review" and fingerprint,
+                    "BAD_CODE_ONLY", "只允许无绑定译文的独立非显示指令", 3)
+            row.update(translation="", decision="skipped", code_fingerprint=fingerprint)
+            continue
         if action == "accept":
             require(not value and len(row["candidates"]) == 1, "CANDIDATE_COUNT",
                     f"{key} 需要唯一候选且保留 translation 为空", 3)
@@ -160,7 +194,7 @@ def apply(run, rows, refs, path, checks):
                     f"{key} 译文校验失败: {', '.join(errors)}", 3, issues=errors)
             row.update(translation=value, decision="approved")
         else:
-            raise Problem("BAD_ACTION", f"{key} 需要 approve、accept 或 skip", 3)
+            raise Problem("BAD_ACTION", f"{key} 需要 approve、accept、skip、non_translatable 或 defer", 3)
     return retired
 
 
