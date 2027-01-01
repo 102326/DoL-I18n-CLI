@@ -47,6 +47,18 @@ async function run(browser,ver,arm){
   const result = {ver,arm,browser:browser.version(),errors:[],dialogs:[],installed};
   const start = performance.now();
   try {
+    const zipAudit = process.env.ARENA_ZIP_TRACE === '1';
+    let phase = 'startup';
+    if(zipAudit){
+      const cdp = await ctx.newCDPSession(page);
+      result.zipTrace=[];
+      cdp.on('Runtime.consoleAPICalled',event=>{
+        if(event.args[0]?.value!=='ModZipReader zip was released.')return;
+        const frames=event.stackTrace?.callFrames.slice(0,9).map(f=>[f.functionName,f.lineNumber,f.columnNumber]);
+        result.zipTrace.push({phase,type:event.type,frames});
+      });
+      await cdp.send('Runtime.enable');
+    }
     await page.route('**/*',r=>{
       const url=new URL(r.request().url());
       if(url.origin!=='http://127.0.0.1')return r.abort();
@@ -66,10 +78,18 @@ async function run(browser,ver,arm){
     await page.waitForTimeout(1450); await box.check();
     await page.locator('#ui-dialog button').filter({hasText:/^Enter$|^进入游戏$/}).click();
     await box.waitFor({state:'hidden'});
+    phase='version';
     result.info=await page.evaluate(()=>({versions:window.modUtils.getModListNameNoAlias().slice(-3).map(name=>[name,window.modUtils.getModAndFromInfo(name)?.mod?.version]),game:window.StartConfig.version,loader:window.modUtils.getModLoaderVersion?.(),
       mods:window.modUtils.getModListNameNoAlias(),receipt:window.DolArenaReceipt}));
     assert.equal(result.info.game,ver);
+    phase='inspect';
     if(installed.length) result.ge=await ge.inspectLoadedMods(page,installed,{checkOrder:true});
+    if(zipAudit){
+      phase='after';
+      await page.waitForTimeout(400);
+      console.log(ver,arm,result.zipTrace);
+      return;
+    }
     if(process.env.ARENA_SAVE==='1'){
       assert(!negative && route!=='base');
       result.save={};
