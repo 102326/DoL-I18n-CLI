@@ -6,6 +6,8 @@
 
 [工程架构](docs/ARCHITECTURE.md) · [开发路线](docs/ROADMAP.md) · [Windows 首次接入指南](docs/WINDOWS.md) · [macOS 离线开发](docs/MAC.md) · [中性实测记录](docs/P0.md) · [输入、审核与验收说明](docs/CONTRACT.md) · [第三方工具与许可](NOTICE.md)
 
+**维护独立模块时**，见 [开局模块的普通构建与回退](docs/M3-MODULE.md)。接续审核要带回累计表，单独使用 `--resume` 只恢复分析。独立模块包不能覆盖已有整包。
+
 **已有两版项目时，用开发分支的 `review --focus changes` 先找增量。** [增量汉化操作与实测](docs/INCREMENTAL.md)介绍了如何带回同一次升级的已审决定、只翻链接标题、处理余项和复验试装包。两版实测筛出 117 个增量位置，其中 69 个有显示正文或按钮。另补选开局等位置后，166 行有 31 行可预填。尚未完成整包汉化。
 
 **接着翻剩余文案时，用 `review --assist --limit 20 --review 上轮累计表.csv`。** [翻译辅助指南](docs/ASSIST.md)介绍了如何查译文出处、保留宏和变量、复查动态英文并接续下一批。
