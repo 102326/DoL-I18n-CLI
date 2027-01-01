@@ -226,7 +226,8 @@ def lines(path, rows):
             print(dumps(item), file=file)
 
 
-def compile_catalog(messages, host, allowed):
+def compile_catalog(messages, host, allowed, origin=None):
+    origins = {}
     receipts, proposals, scopes = {}, defaultdict(list), {}
     for m in messages:
         n, f, uid = m["name"], m["source"], m["id"]
@@ -235,6 +236,18 @@ def compile_catalog(messages, host, allowed):
             scopes[n] = candidates(host, n)
         status, detail = decide(m, scopes[n], host.passages.get(n, ""), allowed)
         receipt = receipts[uid] = dict(id=uid, name=n, status=status)
+        if origin is not None and (status, detail) == ("reject", "scope_trace"):
+            from semantic_scope import classify
+            if n not in origins:
+                origins[n] = candidates(origin, n)
+            ensure(witness(origins[n], f, True) == m["scope"], "original witness")
+            a = locate_line(origins[n], f)
+            b = locate_line(scopes[n], f)
+            proof = classify(a[2:], b[2:], f)
+            receipt["scopeCheck"] = proof
+            if proof == "sibling_only":
+                status = receipt["status"] = "emit"
+                detail = utf16(host.passages[n][:b[1]])
         if status == "emit":
             receipt["pos"] = detail
             proposals[n].append((uid, dict(pN=n, fileName=m["file"], f=f,
@@ -259,7 +272,7 @@ def compile_catalog(messages, host, allowed):
     return receipts, sorted(packed, key=lambda r: (r["pN"], r["pos"]))
 
 
-def experiment(pair, lab, foods, out):
+def experiment(pair, lab, foods, out, frozen=None):
     cfg = read_json(pair)
     paths = {V0: pair.parent/cfg["old_host"], V1: pair.parent/cfg["new_host"], V2: lab,
              "old": pair.parent/cfg["mod"], "reference": pair.parent/"ModI18N-0.5.13.8-chs-auto-nightly.mod.zip",
@@ -290,11 +303,15 @@ def experiment(pair, lab, foods, out):
     lines(out/"catalog.jsonl", (m for m, _ in samples))
     lines(out/"audit.jsonl", (meta for _, meta in samples))
     summary = dict(catalog=hashfile(out/"catalog.jsonl"), pins=PINS, versions={})
+    if frozen:
+        ensure(summary["catalog"] == hashfile(frozen/"catalog.jsonl") ==
+               "f68596db70f962e42da8efd219950748f7bd6acdf52508bfa9827f0450e28361", "V0.1 sample drift")
+        ensure(hashfile(out/"audit.jsonl") == hashfile(frozen/"audit.jsonl"), "stratum drift")
     for version in (V0, V1, V2):
         host = before if version == V0 else second if version == V1 else compiled(paths[V2])
         ensure(hashfile(out/"catalog.jsonl") == summary["catalog"], "catalog modified")
         messages = list(read_lines(out/"catalog.jsonl"))
-        receipts, packed = compile_catalog(messages, host, allowed)
+        receipts, packed = compile_catalog(messages, host, allowed, before if frozen else None)
         # Historical coordinates are used only now to label movement.
         report = defaultdict(Counter)
         reasons = Counter()
@@ -302,7 +319,7 @@ def experiment(pair, lab, foods, out):
         data = {STORY: packed, OUTPUT: []}
         path = out/(version+".mod.zip")
         source = paths["old"] if version == V0 else paths["reference"]
-        boot = make_boot(old_shell if version == V0 else shell, version, "v"+version+"-semantic-v01")
+        boot = make_boot(old_shell if version == V0 else shell, version, "v"+version+("-semantic-v02" if frozen else "-semantic-v01"))
         copy_zip(source, path, {"boot.json": dumps(boot).encode(), "i18n.json": dumps({"typeB": data}).encode()})
         actual, payload = inspect_mod(path)
         ensure(payload["typeB"] == data and actual == boot, "zip")

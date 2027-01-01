@@ -23,7 +23,36 @@ def entries(path):
     return result
 
 
-def verify(pair, lab, baseline, out):
+
+def active_path(host, m):
+    """Second check: snapshot active frames at the sentence, not sibling cuts."""
+    from dol_i18n.link_migration import active_macros
+    from dol_i18n.widget_index import definitions
+    body = host.passages[m["name"]]
+    if m["scope"]["widget"]:
+        body = definitions(body)[0][m["scope"]["widget"]][2]
+    ensure(body.count(m["source"]) == 1, "anchor")
+    at = body.index(m["source"])
+    stack, path = [], []
+    for token in active_macros(body):
+        key = token[1].split()[0]
+        if key in ("if", "switch"):
+            stack.append([token])
+        elif key in ("case", "default", "elseif", "else"):
+            stack[-1].append(token)
+        elif key in ("/if", "/switch"):
+            arms = stack.pop()
+            if arms[0].start() < at < token.start():
+                chosen = [t for t in arms if t.start() < at]
+                stop = next((t for t in arms if t.start() > at), token)
+                path.append((tuple(t[0] for t in chosen), body[chosen[-1].end():at],
+                             body[at:stop.start()]))
+    ensure(path and not stack, "no complete guard")
+    # Outer active arms may contain edits in an inner sibling.
+    return [p[0] for p in path], path[0][1:]
+
+
+def verify(pair, lab, baseline, out, frozen=None):
     cfg = read_json(pair)
     ensure(hashfile(baseline) == "4183f901ef9f8211953a906f081e24b3579810d89bb5e61950cf6042518607ff",
            "M2 baseline")
@@ -38,6 +67,13 @@ def verify(pair, lab, baseline, out):
     for v, path in [(V0, pair.parent/cfg["old_host"]), (V1, pair.parent/cfg["new_host"]), (V2, lab)]:
         ensure(hashfile(path) == PINS[v], "host")
         host = compiled(path)
+        if v == V0:
+            original = host
+        if frozen:
+            old = index(frozen/(v+".receipts.jsonl"))
+            ensure(old.keys() == catalog.keys(), "frozen ids")
+            changes = Counter()
+            print(v, Counter(r["scopeCheck"] for r in index(out/(v+".receipts.jsonl")).values() if "scopeCheck" in r))
         if v == V1:
             answers = community(ref, host)[0]
         package = out/(v+".mod.zip")
@@ -54,6 +90,14 @@ def verify(pair, lab, baseline, out):
             counts[status] += 1
             ok = status in ("compiled", "rebound")
             ensure(name == r["name"], "target")
+            if frozen and "pos" in old[uid]:
+                ensure(r == old[uid], "previous acceptance changed")
+            if frozen and ok and "pos" not in old[uid]:
+                ensure(old[uid].get("reason") == "scope_trace" and r["scopeCheck"] == "sibling_only",
+                       "unexpected gain")
+                ensure(group in ("mixed", "moved", "stable"), "negative emitted")
+                ensure(active_path(original, m) == active_path(host, m), "active arm changed")
+                changes[group, status] += 1
             if ok:
                 start = 2*r["pos"]
                 raw = f.encode("utf-16-le")
@@ -72,7 +116,7 @@ def verify(pair, lab, baseline, out):
                 prior = previous.get((name, pos, f))
                 diff["equal" if prior == m["translation"] else "other" if prior else "missing", ok] += 1
         ensure(not rows, "extra rows")
-        print(v, counts, diff, blocked)
+        print(v, counts, diff, changes if frozen else blocked)
 
 
 if __name__ == "__main__":
