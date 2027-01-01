@@ -1,0 +1,140 @@
+"""Trial-only display rows at the same offset inside an unchanged live Widget."""
+from bisect import bisect_right
+from collections import Counter
+import re
+
+from .actor_migration import PINS
+from .branches import _UNCERTAIN
+from .common import STORY, sha, require
+from .macros import MACRO
+from .prefix_migration import _PROSE, _CHINESE
+from .pronouns import _PRESERVED
+from .sources import astrals, codepoint, offset16
+from .validation import EMBEDDED
+from .widget_index import definitions
+
+_LITERAL = re.compile(r'<<set _text_output to "([^"]+)">>')
+_RAW = re.compile(r"""<<\s*(?:link|button|type|done|event|html|nowiki|capture|script|defer|textbox|addinlineevent)\b|"""
+                  r'<script|<style|<textarea|<pre\b|<code\b|\[\[|"{3}|\x60|@@', re.I)
+_NAME = re.compile(r"""<<\s*widget\s+["']?([a-zA-Z_]\w*)""")
+
+
+def inventory(host):
+    counts, index = Counter(), {}
+    for name, body in host.passages.items():
+        if "<<" not in body:
+            continue
+        blocks, opaque = definitions(body) if name in host.widgets else ({}, [])
+        if not blocks:
+            counts.update(_NAME.findall(body))
+            continue
+        counts.update(blocks.keys())
+        index[name] = blocks, opaque
+    return counts, index
+
+
+def output_leaf(block):
+    # Allow only branch selectors, literal scratch writes and a final read.
+    terminal = re.search(r'(?:<<print _text_output>>|<</silently>>_text_output)\s*<</widget>>$', block)
+    if not terminal:
+        return False
+    code = block[:terminal.start()]
+    if "_text_output" in _LITERAL.sub("", code):
+        return False
+    for m in MACRO.finditer(code):
+        key = m[1].split()[:1]
+        if _LITERAL.fullmatch(m[0]):
+            continue
+        if not key or key[0] not in ("widget", "/widget", "silently", "/silently", "switch",
+                                    "/switch", "case", "default", "if", "else", "elseif", "/if"):
+            return False
+    return True
+
+
+def display(block, at, f, t, opaque, start):
+    if _UNCERTAIN.search(block) or _RAW.search(block) or "''" in f+t:
+        return None
+    # SugarCube expands ?name templates even without <<...>> markup.
+    if re.search(r"\?[a-zA-Z_]", f) or re.search(r"\?[a-zA-Z_]", t):
+        return None
+    left, right = _LITERAL.fullmatch(f), _LITERAL.fullmatch(t)
+    end = at+len(f)
+    if block[block.rfind("\n", 0, at)+1:end].strip() != f.strip() or block[end:].split("\n", 1)[0].strip():
+        return None
+    prefix = MACRO.sub("", block[:at])
+    if prefix.rfind("<") > prefix.rfind(">"):
+        return None
+    if any(i < start+end and j > start+at and not (left and i == start+at and j == start+end)
+           for i, j in opaque):
+        return None
+    if left and right and output_leaf(block):
+        f, t = left[1], right[1]
+        mode = "terminal_output"
+    elif not left and not right:
+        mode = "line"
+    else:
+        return None
+    if (_PROSE.fullmatch(f) and _CHINESE.fullmatch(t) and re.search("[a-zA-Z]", f)
+            and re.search("[\u3400-\u9fff]", t)):
+        return mode
+
+
+def control_trace(body):
+    """Only scratch literal values may change, never the sequence of operations."""
+    return [None if _LITERAL.fullmatch(m[0]) else m[0] for m in EMBEDDED.finditer(body)]
+
+
+def recover(pins, before, after, old, data, ledger, occupied):
+    if pins != PINS:
+        return {}
+    a, x = inventory(before)
+    b, y = inventory(after)
+    wanted = {n for n in x.keys() & y.keys() if before.passages[n] != after.passages[n]}
+    rows = {}
+    for row in data["rows"]:
+        if row["kind"] == "passage" and row["name"] in wanted:
+            k = row["name"], row["pos"], row["original"]
+            rows[k] = None if k in rows else row
+    indexes = {}
+    found = {}
+    for ref, rec in zip(data["refs"], ledger):
+        n = ref["name"]
+        if (n not in wanted or ref["source"] != "mod" or ref.get("group") != STORY or ref.get("reason")
+                or rec["id"] != ref["id"] or rec["status"] != "unresolved"):
+            continue
+        if n not in indexes:
+            blocks = x[n][0]
+            indexes[n] = (list(blocks), [v[0] for v in blocks.values()],
+                          astrals(before.passages[n]), astrals(after.passages[n]))
+        names, starts, left, right = indexes[n]
+        f, t = ref["original"], ref["translation"]
+        pos = ref.get("old_host_pos", ref["pos"])
+        if old.get(("passage", n, pos, f)) != (t, STORY, ref["index"]):
+            continue
+        i = codepoint(left, pos)
+        idx = bisect_right(starts, i)-1
+        if idx < 0:
+            continue
+        name = names[idx]
+        if name in _PRESERVED or a[name] != 1 or b[name] != 1 or name not in y[n][0]:
+            continue
+        start, _, block, _ = x[n][0][name]
+        dest, _, updated, _ = y[n][0][name]
+        at = i-start
+        if block != updated or not block.startswith(f, at):
+            continue
+        moved = offset16(right, dest+at)
+        row = rows.get((n, moved, f))
+        key = ("passage", n, moved, f)
+        if (not row or key in occupied or row["decision"] != "review" or row["origin"] != "primary"
+                or row["host"] not in ("exact", "trimmed") or ref["id"] not in row["refs"]
+                or row["state"] not in ("ambiguous", "context_changed") or t not in row["candidates"]
+                or row["path"].split("/")[-1] != ref["filename"]):
+            continue
+        mode = display(block, at, f, t, x[n][1], start)
+        if not mode:
+            continue
+        require(key not in found, "WIDGET_CONFLICT", "同一显示位置重复绑定", 4)
+        found[key] = (dict(ref["raw"], pos=moved), dict(id=row["id"], ref=ref["id"], name=n,
+                     widget=name, block=sha(block), old_pos=pos, pos=moved, offset=at, mode=mode))
+    return found

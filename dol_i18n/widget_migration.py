@@ -9,6 +9,7 @@ from .migration import ensure, linked
 from .prefix_migration import display_scope, display_witness, prefix_witness, renames, stable_prefix
 from .sources import Unit, _source_files, codepoint
 from .validation import EMBEDDED
+from .widget_index import definitions as live_definitions
 
 _DEFINITION = re.compile(r"""<<\s*widget\s+["']?([a-zA-Z_]\w*)""")
 _CALL = re.compile(r"<<\s*([a-zA-Z_]\w*)\b")
@@ -39,6 +40,12 @@ def boundaries(left, right):
             definitions.update(_DEFINITION.findall(body))
             unit = Unit("", "passage", passage, "", 1, body, body, "exact", widget=True)
             blocks = _widgets(unit) if passage in host.widgets else {}
+            # A commented definition must not qualify via the older, stricter
+            # layout proof either. Keep the original caller graph conservative.
+            if blocks:
+                live, _ = live_definitions(body)
+                if blocks.keys() != live.keys() or any(blocks[k][0] != live[k][0] for k in blocks):
+                    blocks = {}
             scopes[passage] = blocks
             if blocks:
                 for name, (_, _, text, _) in blocks.items():

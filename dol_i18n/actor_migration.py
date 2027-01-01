@@ -4,12 +4,12 @@ import re
 from .common import STORY, dumps, require, sha
 from .pronouns import _PRESERVED
 from .sources import astrals, codepoint, offset16
+from .widget_index import definitions
 
 PINS = ("9ecc02d91e481054bed564a4fe1975dd5c2e38edc051e9fac350ae5bebe282a5",
         "f6659c9a6f93c252199d7e5793808d780a96ca62cec506031baa87ff1f17b9ec",
         "af3950ec751442dbf6af5dac42ae3cee0fea67fc1944a836ffc8c3a8e5407be3")
 TARGET = "Widgets Text"
-_BLOCK = re.compile(r'<<widget "(\w+)"(?: container)?>>.*?<</widget>>', re.S)
 _TABLE = re.compile(r'<<set setup\.NPC(Name|Title|Type)List_cn_name to "([^"]+)">>')
 
 
@@ -72,13 +72,13 @@ def actor_rows(pins, before, after, old, data, ledger, existing):
     a, b = (host.passages[TARGET] for host in (before, after))
     blocks = []
     for body in (a, b):
-        matches = [m for m in _BLOCK.finditer(body) if m[1] in _PRESERVED]
-        scope = {m[1]: m for m in matches}
-        require(len(matches) == len(scope) and scope.keys() == _PRESERVED,
+        parsed, _ = definitions(body)
+        scope = {k: v for k, v in parsed.items() if k in _PRESERVED}
+        require(scope.keys() == _PRESERVED,
                 "ACTOR_SCOPE", "共享人物定义不完整", 4)
         blocks.append(scope)
     left, right = blocks
-    require(all(left[n][0] == right[n][0] for n in left), "ACTOR_SCOPE", "人物定义已变化", 4)
+    require(all(left[n][2] == right[n][2] for n in left), "ACTOR_SCOPE", "人物定义已变化", 4)
     x, y = astrals(a), astrals(b)
     maps = tables(old)
     candidates = {(r["pos"], r["original"]): r for r in data["rows"]
@@ -91,16 +91,16 @@ def actor_rows(pins, before, after, old, data, ledger, existing):
             continue
         start = codepoint(x, pos)
         for widget, block in left.items():
-            if not block.start() <= start < block.end():
+            if not block[0] <= start < block[1]:
                 continue
-            at = start - block.start()
-            dest = offset16(y, right[widget].start()+at)
+            at = start - block[0]
+            dest = offset16(y, right[widget][0]+at)
             ref, rec = refs[group, index]
             row = candidates.get((dest, f))
             # One skipped or manually edited member disables this entire trial group.
             if not row or row["decision"] != "review" or rec["status"] != "unresolved":
                 return {}
-            require(group == STORY and block[0][at:at+len(f)] == f and ref["id"] == rec["id"]
+            require(group == STORY and block[2][at:at+len(f)] == f and ref["id"] == rec["id"]
                     and ref["id"] in row["refs"] and ref["translation"] == text
                     and ref.get("old_host_pos", ref["pos"]) == pos and text in row["candidates"]
                     and row["state"] in ("ambiguous", "context_changed"),
@@ -110,7 +110,7 @@ def actor_rows(pins, before, after, old, data, ledger, existing):
             require(k not in found and not any(v in t for v in ("setup.", "V.NPCList", "_CN")),
                     "ACTOR_BINDING", "人物输出仍有未绑定依赖", 4)
             found[k] = (dict(ref["raw"], pos=dest, t=t),
-                        dict(widget=widget, block=sha(block[0]), offset=at, old_pos=pos, pos=dest,
+                        dict(widget=widget, block=sha(block[2]), offset=at, old_pos=pos, pos=dest,
                              id=row["id"], ref=ref["id"], adapted=t != text))
             break
     require(len(found) == 93, "ACTOR_BINDING", "人物组条数不符", 4)

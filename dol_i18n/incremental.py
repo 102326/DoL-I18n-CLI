@@ -109,7 +109,7 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
-    local, prefixes, displays, actors = {}, {}, {}, {}
+    local, prefixes, displays, actors, visible = {}, {}, {}, {}, {}
     if pins == PIN:
         profile = "fixed-intro"
         value, fallback = fixed(base, shadow, strict, before, after, chosen)
@@ -124,7 +124,13 @@ def deliver(cfg, result, data):
                               before, after, old, baseline)
             from .actor_migration import actor_rows
             actors = actor_rows(pins[:3], before, after, old, data, ledger, baseline.keys() | additions_by_key.keys())
+            from .widget_display import recover
+            visible = recover(pins[:3], before, after, old, data, ledger,
+                              baseline.keys() | additions_by_key.keys() | actors.keys() | chosen)
             rows = value["typeB"][STORY]
+            for k, (item, _) in visible.items():
+                rows.append(item)
+                candidates[k] = {"flags": ["widget_display"]}
             for k, (item, _) in actors.items():
                 rows.append(item)
                 candidates[k] = {"flags": ["fixed_actor"]}
@@ -142,14 +148,23 @@ def deliver(cfg, result, data):
     actual = locate(value, after, legacy=False)
     require(all(k in actual and actual[k][0] == v[0] for k, v in baseline.items()),
             "STRICT_DRIFT", "兼容结果改变了严格版译文", 4)
+    affected = {key[:2] for key in visible}
     for target, entries in groups(actual).items():
-        render(after.lookup(*target)[0], entries)
+        body = after.lookup(*target)[0]
+        result_body = render(body, entries)
+        if target in affected:
+            from .widget_display import control_trace
+            prior_entries = [e for e in entries if (*target, e[0], e[1]) not in visible]
+            require(control_trace(render(body, prior_entries)) == control_trace(result_body),
+                    "WIDGET_CONTROL", "显示迁移改变了执行标记", 4)
     raw = dumps(value).encode("utf8")
     digest = sha(raw)
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
     stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
-    if actors:
+    if visible:
+        stem = "incremental-m1f-"
+    elif actors:
         stem = "incremental-m1e-"
     elif displays:
         stem = "incremental-m1d-"
@@ -185,6 +200,9 @@ def deliver(cfg, result, data):
         if actors:
             write_lines(stage/"actors.jsonl", (proof for _, proof in actors.values()))
             meta.update(actor_entries=len(actors), actors_sha256=hashfile(stage/"actors.jsonl"))
+        if visible:
+            write_lines(stage/"visible.jsonl", (proof for _, proof in visible.values()))
+            meta.update(visible_entries=len(visible), visible_sha256=hashfile(stage/"visible.jsonl"))
         write_json(stage/"summary.json", meta)
         require(snapshot(cfg)[0] == run and hashfile(strict_file) == build["artifacts"][0]["sha256"],
                 "INPUT_CHANGED", "输入或严格包已变化", 3)
@@ -192,12 +210,15 @@ def deliver(cfg, result, data):
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
                     and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
                     and (not local or hashfile(dest/"widgets.jsonl") == meta["widgets_sha256"])
+                    and (not visible or hashfile(dest/"visible.jsonl") == meta["visible_sha256"])
                     and (not actors or hashfile(dest/"actors.jsonl") == meta["actors_sha256"])
                     and (not displays or hashfile(dest/"displays.jsonl") == meta["displays_sha256"])
                     and (not prefixes or hashfile(dest/"prefixes.jsonl") == meta["prefixes_sha256"]),
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
+    if visible:
+        meta["visible"] = str(dest/"visible.jsonl")
     if actors:
         meta["actors"] = str(dest/"actors.jsonl")
     if displays:
