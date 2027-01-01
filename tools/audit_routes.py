@@ -48,7 +48,43 @@ def feat_field(before, after, hist, pos, f, t):
         return item[2]
 
 
-def assess(pair, receipt, ref, gaps, out):
+def review_indexes(records, out):
+    """Share diff navigation only. Never infer decisions across IDs."""
+    groups = defaultdict(list)
+    fields = defaultdict(list)
+    for (_, name, pos, _), r in records.items():
+        if "scope_pair" in r:
+            groups[name, *r["scope_pair"]].append((pos, r))
+        if "literal_field" in r:
+            fields[name, r["literal_field"]].append(r["id"])
+
+    def ids(items):
+        return [r["id"] for _, r in sorted(items)]
+
+    def index():
+        for (name, old, new), items in groups.items():
+            spans = defaultdict(list)
+            for pos, r in sorted(items):
+                spans[r["preceding_marks"]].append((pos, r))
+            yield dict(type="context", name=name, old_start_cp=old, new_start_cp=new,
+                       spans=[ids(chunk) for chunk in spans.values()])
+        for (name, field), items in fields.items():
+            yield dict(type="field", name=name, field=field, ids=items)
+
+    with out.open("x", encoding="utf8") as h:
+        for item in index():
+            print(dumps(item), file=h)
+
+
+def literal_field(f, t):
+    pattern = r'([a-zA-Z_]\w*): "([^"\\\r\n]+)"(,?)'
+    a, b = re.fullmatch(pattern, f), re.fullmatch(pattern, t)
+    if (a and b and a[1] == b[1] and a[3] == b[3] and not trace(f) and not trace(t)
+            and re.search(r"[\u3400-\u9fff]", b[2])):
+        return a[1]
+
+
+def assess(pair, receipt, ref, gaps, out, index_out=None):
     result = read_json(receipt)["result"]
     meta, root = result["incremental"], Path(result["folder"])
     summary = read_json(gaps/"summary.json")
@@ -104,8 +140,13 @@ def assess(pair, receipt, ref, gaps, out):
         if t is None:
             rec["route"] = "alternatives"
             continue
+        anchored = rec["linked"] and rec["context"] and rec["neighbors"]
         if kind == "js":
             rec["route"] = "js_changed" if check_script(n, pos, f, t) else "js_literal"
+            if index_out and anchored and rec["route"] == "js_literal":
+                field = literal_field(f, t)
+                if field:
+                    rec["literal_field"] = field
             if n == "feats.js" and rec["route"] == "js_literal" and rec["context"] and rec["neighbors"]:
                 rec["feat"] = feat_field(old_feats, new_feats, hist, pos, f, t)
             continue
@@ -139,8 +180,13 @@ def assess(pair, receipt, ref, gaps, out):
         rec["prefix"] = old_block[:u] == block[:v]
         rec["full_line"] = not (block[block.rfind("\n", 0, v)+1:v].strip()
                                 or block[v+len(f):].split("\n", 1)[0].strip())
-        rec["prefix_trace"] = trace(old_block[:u]) == trace(block[:v])
+        marks = trace(block[:v])
+        rec["prefix_trace"] = trace(old_block[:u]) == marks
         rec["eligible"] = rec["simple"] or bool(tier(block, v, f, t))
+        if (index_out and anchored and rec["route"] in ("plain", "prose")
+                and rec["prefix_trace"] and rec["full_line"] and rec["eligible"]):
+            rec["scope_pair"] = [codepoint(left.extra, j)-u, i-v]
+            rec["preceding_marks"] = len(marks)
     reference, _ = community(ref, b)
     ensure(records.keys() == missing.keys() == reference.keys()-now.keys(), "partition")
     counts = defaultdict(Counter)
@@ -151,6 +197,8 @@ def assess(pair, receipt, ref, gaps, out):
                 rec["different_tokens"] = tokens(candidates[k]) != tokens(reference[k])
             counts[rec["route"]].update(n=1, same=int(rec.get("equal", False)))
             print(dumps(rec), file=h)
+    if index_out:
+        review_indexes(records, index_out)
     print(dumps(dict(counts)))
 
 
