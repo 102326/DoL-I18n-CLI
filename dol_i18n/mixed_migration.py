@@ -2,6 +2,7 @@
 from collections import Counter
 import re
 
+from . import omission_migration as omission
 from .actor_migration import PINS
 from .common import STORY, require, sha
 from .link_migration import active_macros
@@ -87,7 +88,7 @@ class Scope:
                 return block, i-start
 
 
-def recover(pins, before, after, old, data, ledger, occupied):
+def recover(pins, before, after, old, data, ledger, occupied, *, omissions=None, reserved=()):
     if pins != PINS:
         return {}
     refs, options = {}, {}
@@ -109,7 +110,10 @@ def recover(pins, before, after, old, data, ledger, occupied):
         if row["kind"] != "passage" or key in occupied or len(options.get((n, f), ())) != 1:
             continue
         t, = options[n, f]
-        if trace(f) != trace(t):
+        if trace(f) == trace(t):
+            if key in reserved:
+                continue
+        elif omissions is None or not omission.plan(f, t):
             continue
         ids = [i for i in row["refs"] if i in refs and refs[i][0]["filename"] == row["path"].split("/")[-1]
                and refs[i][0]["translation"] == t]
@@ -136,6 +140,18 @@ def recover(pins, before, after, old, data, ledger, occupied):
             previous = n
         a, b = x.at(pos, f), y.at(point, f)
         if not a or not b or a[1] != b[1] or a[0][:a[1]] != b[0][:b[1]]:
+            continue
+        if trace(f) != trace(t):
+            result = omission.apply(f, t, *b)
+            if not result:
+                continue
+            mode, value = result
+            restored = omission.normalized(value)
+            if trace(f) != trace(restored) or check_span(y.context, codepoint(y.extra, point), f, restored)[0]:
+                continue
+            omissions[key] = (dict(ref["raw"], pos=point, t=value), dict(
+                id=rid, ref=uid, name=n, pos=point, old_pos=pos, mode=mode,
+                whole=a[0] == b[0], prefix=sha(b[0][:b[1]]), tokens=sha(repr(trace(f)))))
             continue
         mode = tier(*b, f, t)
         if not mode or check_span(y.context, codepoint(y.extra, point), f, t)[0]:

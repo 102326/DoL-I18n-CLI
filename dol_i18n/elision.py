@@ -9,9 +9,13 @@ from .common import sha
 
 # No actor name, argument, expression or displayed string comes from the reply.
 # In particular an unrecognised/undefined pronoun still prints the game's error.
+def hidden_call(name, other):
+    return (f'<<silently>><<{name}>><</silently>>'
+            f'<<if !["他","她","它","他们","{other}"].includes(_text_output)>>_text_output<</if>>')
+
+
 OUTPUT = {
-    f"<<{name}>>": f'<<silently>><<{name}>><</silently>>'
-                   f'<<if !["他","她","它","他们","{other}"].includes(_text_output)>>_text_output<</if>>'
+    f"<<{name}>>": hidden_call(name, other)
     for name, other in (("he", "其中一个"), ("his", "对方"), ("His", "对方"))
 }
 _CALLS = {expanded: token for token, expanded in OUTPUT.items()}

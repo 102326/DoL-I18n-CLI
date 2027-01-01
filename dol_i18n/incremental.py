@@ -109,6 +109,7 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
+    omissions = {}
     mixed, choices, links = {}, {}, {}
     local, prefixes, displays, actors, visible = {}, {}, {}, {}, {}
     if pins == PIN:
@@ -137,9 +138,16 @@ def deliver(cfg, result, data):
                                   baseline.keys() | additions_by_key.keys() | actors.keys() | chosen
                                   | visible.keys() | links.keys())
             from .mixed_migration import recover as mixed_rows
+            # Whole-target proposals blocked by portable() are not installed.
+            # Only the separately proved hidden-call path can revisit those rows.
+            installed = {("passage", r["pN"], r["pos"], r["f"]) for r in rows}
             mixed = mixed_rows(pins[:3], before, after, old, data, ledger,
-                               baseline.keys() | additions_by_key.keys() | actors.keys() | chosen
-                               | visible.keys() | links.keys() | choices.keys())
+                               installed | additions_by_key.keys() | actors.keys()
+                               | visible.keys() | links.keys() | choices.keys(),
+                               omissions=omissions, reserved=chosen)
+            for k, (item, proof) in omissions.items():
+                rows.append(item)
+                candidates[k] = {"flags": ["elided_"+proof["mode"]]}
             for k, (item, proof) in mixed.items():
                 rows.append(item)
                 candidates[k] = {"flags": ["mixed_"+proof["mode"]]}
@@ -171,9 +179,20 @@ def deliver(cfg, result, data):
             "STRICT_DRIFT", "兼容结果改变了严格版译文", 4)
     affected = {key[:2] for key in visible}
     mixed_targets = {key[:2] for key in mixed}
-    for target, entries in groups(actual).items():
+    omission_targets = {key[:2] for key in omissions}
+    grouped = groups(actual)
+    if omissions:
+        from .omission_migration import TEXT_SHA, normalized
+        widgets = render(after.passages["Widgets Text"], grouped.get(("passage", "Widgets Text"), []))
+        require(sha(widgets) == TEXT_SHA, "OMISSION_WIDGET", "人物宏定义不匹配", 4)
+    for target, entries in grouped.items():
         body = after.lookup(*target)[0]
         result_body = render(body, entries)
+        if target in omission_targets:
+            from .mixed_migration import trace
+            prior = render(body, [e for e in entries if (*target, e[0], e[1]) not in omissions])
+            require(trace(normalized(result_body)) == trace(normalized(prior)),
+                    "OMISSION_CONTROL", "省略迁移改变了执行标记", 4)
         if target in mixed_targets:
             from .mixed_migration import trace
             prior = render(body, [e for e in entries if (*target, e[0], e[1]) not in mixed])
@@ -188,7 +207,9 @@ def deliver(cfg, result, data):
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
     stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
-    if mixed:
+    if omissions:
+        stem = "incremental-m1l-"
+    elif mixed:
         stem = "incremental-m1k-"
     elif choices:
         stem = "incremental-m1i-"
@@ -241,6 +262,9 @@ def deliver(cfg, result, data):
         if choices:
             write_lines(stage/"choices.jsonl", (proof for _, proof in choices.values()))
             meta.update(choice_entries=len(choices), choices_sha256=hashfile(stage/"choices.jsonl"))
+        if omissions:
+            write_lines(stage/"omissions.jsonl", (proof for _, proof in omissions.values()))
+            meta.update(omission_entries=len(omissions), omissions_sha256=hashfile(stage/"omissions.jsonl"))
         if mixed:
             write_lines(stage/"mixed.jsonl", (proof for _, proof in mixed.values()))
             meta.update(mixed_entries=len(mixed), mixed_sha256=hashfile(stage/"mixed.jsonl"))
@@ -250,6 +274,7 @@ def deliver(cfg, result, data):
         if dest.exists():
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
                     and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
+                    and (not omissions or hashfile(dest/"omissions.jsonl") == meta["omissions_sha256"])
                     and (not mixed or hashfile(dest/"mixed.jsonl") == meta["mixed_sha256"])
                     and (not choices or hashfile(dest/"choices.jsonl") == meta["choices_sha256"])
                     and (not links or hashfile(dest/"links.jsonl") == meta["links_sha256"])
@@ -261,6 +286,8 @@ def deliver(cfg, result, data):
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
+    if omissions:
+        meta["omissions"] = str(dest/"omissions.jsonl")
     if mixed:
         meta["mixed"] = str(dest/"mixed.jsonl")
     if choices:
