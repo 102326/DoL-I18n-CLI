@@ -547,3 +547,22 @@ python tools/audit_routes.py work/next138/pair.json work/m1p/guard.json work/nex
 - verify.py / verify.txt 全量回读 0.5.12.13 原包及 0.5.13.8 前后试验包和社区包。试验条目 123,795 → 123,999，社区位置 123,788 → 123,992 / 203,450（60.8444% → 60.9447%），同译 123,393 → 123,594。新增 201 同译，3 条 Widgets Island / island_events_duel 均仅一字用字差异，保留旧译待审。原 123,795 条位置与译文无损，严格摘要及原有各迁移证明记录未变。
 - 33 个 Passage，84 个 Widget，155 条移位，74 条前有已闭合链接，78 条前方有 person 系列选择，164 条前方有 if 或 switch，可交叠。逐条回查旧译及定义，对受影响的编译正文整段回放，宏序列和 trace 不变。测试含相邻行相同但换条件、换人物、换目标、修改回调、嵌套及延迟执行。unittest discover -s tests 共 268 项，跳过 1，无失败。没有真实游戏点击或全剧情语义验收。
 - review_old 52,449 → 52,245，check_trial 16,207 → 16,411。剩余社区缺口 79,458。此次只转移审核类别，未证实减少 204 次审批。M2 先复用 review.jsonl 的上下文分组与现有审核表，扣已入包 ID，展示差异与风险，保留逐条决定，量审核时间及跨批复用。食物英文检索退化仍待处理。
+
+## M2 第一轮
+
+以 M1 第十八轮包与同版社区包为起点。[审核操作](ASSIST.md#共享两版差异逐句决定)。从仓库根复算时指定新的空目录，审计输出拒绝覆盖。不要用模拟表构建。
+
+~~~powershell
+$c = "work/next138/pair.json"
+$out = "work/m2a"
+$pair = @($c, "work/m1r/guard.json", "work/next138/ModI18N-0.5.13.8-chs-auto-nightly.mod.zip")
+python -B -X utf8 tools/audit_gaps.py @pair $out
+python -B -X utf8 tools/audit_routes.py @pair $out "$out/indexed.jsonl" "$out/review.jsonl"
+.\dol-i18n.cmd review -c $c --assist contexts --context-index "$out/review.jsonl" --limit 4000 --json
+~~~
+
+- 0.5.12.13 → 0.5.13.8，重查缺口 79,458，正文索引与上轮 3,307 减去已入试验包 204 的 ID 集合相同。普通 2,828，混合 275。首次导出 3,103 行，逐字段与原审核表核对，决定全空。只读审核，没有重新构建或进入游戏，社区位置覆盖仍为 60.9447%。
+- 588 组中 146 组（857 行）局部单元相同，442 组展示差异范围。原审核表只筛这些 ID 后，连续分组也恰好 588 次，不能声称少定位 2,515 次。细分 3,077 段。固定每 50 条分页会形成 637 个页内分组，6 组本身超过 50 行。这次新增价值是自动给出差异位置和筛选范围。
+- 原累计表在本选区没有已填决定。隔行模拟 518 accept、517 approve（候选原值）、517 skip，其余 1,551 条留空。真实 CLI --review 加 --dry-run 校验，另在临时目录用同一批 3,103 行、对应单元调用 assist 写出并重新导入。1,552 个决定逐项相同，396 个混合已审和留空的组没有扩散，493 组仍需处理。换批、改候选、改相邻提示、插入执行宏均拒绝。复用是已有同批能力，不能算成对旧工具新增的节约。
+- 社区对照 3,095 同译，8 条异译来自 8 个组（共 262 行），6 个用字、1 个助词、1 个服装术语差异。即使以首条同译为条件，沿用整组仍会带入 7 个异译。没有自动批准，不能据同译认定中文正确。Windows 一次缓存命中，生成最终表 17.49 秒，接续模拟 dry-run 17.93 秒，均不含上游索引生成。两者操作不同，不作性能对照。没有人工计时数据。
+- 本机 work/m2a 下 summary.json、review.jsonl、final.json、resume.json、replay.py、replay.txt、tests.log。SIMULATION-ONLY.csv 仅供本轮验证。测试夹具初版重用了已有 Weather 名称，另曾混入无候选新增行，修正后完整测试 269 项，跳过 1，无失败。下一轮建议用未审的互不重叠等难度分组交替做人工计时，记录查源码次数、修改、暂缓及复核错误。

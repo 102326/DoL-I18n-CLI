@@ -97,6 +97,7 @@ def parser():
             from .assist import MODES
             sub.add_argument("--assist", nargs="?", const="display", choices=MODES,
                              help="用 --review 接续本批决定。pronouns 单列共享指代输出，qa 复查已批准译文")
+            sub.add_argument("--context-index", type=Path, help="配合 --assist contexts，指定本批 audit_routes 正文分组 JSONL")
             sub.add_argument("--limit", type=int, help="辅助表新增行数，默认 50，不截断已确认决定")
             sub.add_argument("--answers", type=Path, metavar="JSONL",
                              help="用 --assist drafts 回收本批编号译稿，逐行校验，只填建议")
@@ -195,6 +196,8 @@ def dispatch(args, event):
                 "ASSIST_INPUT", "--limit 需搭配非 qa 的 --assist，且大于零")
         require(not args.assist or not (args.expand_labels or args.pilot or args.reuse_exact or args.from_review),
                 "ASSIST_INPUT", "--assist 只接续 --review 本批决定，标题和编号请先展开")
+        require((args.assist == "contexts") == bool(args.context_index),
+                "ASSIST_INPUT", "--assist contexts 和 --context-index 须同时提供")
         require(args.assist != "qa" or args.review, "ASSIST_INPUT", "qa 需要 --review 指定本批审核表")
         require(not args.answers or args.assist == "drafts", "ASSIST_INPUT", "--answers 只配合 --assist drafts")
         require(not args.expand_labels or not (args.focus or args.reuse_exact or args.from_review),
@@ -374,6 +377,8 @@ def human(name, result):
             else:
                 print("选区内待审", dumps(view["queues"]), "范围外待审", view["outside_pending"])
             print("符合筛选", view["eligible"], "本次列出", view["shown"], "沿用已有操作", view["carried"])
+            if view["mode"] == "contexts":
+                print("本表新行分组", view["shown_groups"], "。差异为定位提示，每条决定独立，留空仍待审。")
             if "draft_review" in view:
                 triage = view["draft_review"]
                 print("先列出无专项提示的", triage["without_hints"], "条，再列需专项复核的", triage["flagged"],

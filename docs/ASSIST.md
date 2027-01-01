@@ -6,6 +6,21 @@
 
 多处指代同时缺字时，可以先用 `--assist pronouns` 按分支检查[共享人物输出](SHARED-OUTPUTS.md)。该模式也会列出可另行审核的自动值。未决定的共享行请留在副本中，下一份辅助表只接续已填的决定。
 
+## 共享两版差异，逐句决定
+
+已有本批 `audit_gaps.py` 和新版 `audit_routes.py` 输出时，可以只审正文分组。适合有两版游戏和目标版参照包的离线对照，参照译文不会代填决定。[复跑与实测](INCREMENTAL.md#m2-第一轮)。旧索引没有 run 和差异摘要，需要重新生成。
+
+~~~powershell
+$idx = "work/m2a/review.jsonl"
+.\dol-i18n.cmd review -c $c --assist contexts --context-index $idx --limit 50
+# $last 指向上次填过的累计表副本
+.\dol-i18n.cmd review -c $c --assist contexts --context-index $idx --review $last --limit 50
+~~~
+
+- `scope` 是同一对局部单元内首条索引 ID。可一次看完该组变化。`span` 按前置标记数细分，不能证明说话人或执行条件一致。限行可能截断一组。只改 action、translation，不要按组填充。
+- `change` 给出从首个不同的行到最后一个不同的行，行号从各自局部单元的 1 开始，中间可能有相同行，只预览首行最多 100 字。“空”表示这一侧没有对应行。“局部单元相同”也要看调用者。old_start_cp 和 new_start_cp 是编译 Passage 内从 0 开始的 Unicode 码点位置，与 TypeB 的 UTF-16 偏移不同。
+- 索引只用于查看和排序，限本地本批生成，按 run、目标、位置 ID 及唯一候选条件检查，摘要不参与审批。repair 先看 candidate_errors。留空继续待审，skip 是明确决定。接续用同一份索引和最后一张累计表，carried 保留选区外的已有决定。没有新行时继续用原表。跨批升级不能直接复用审批。
+
 ## 一次只看一小批
 
 在仓库根目录运行。`$c` 为项目配置，`$last` 为同批已审核的 CSV 或 JSONL。还没有审核表就省略 `--review $last`。

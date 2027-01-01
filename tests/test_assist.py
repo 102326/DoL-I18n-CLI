@@ -65,6 +65,44 @@ class TranslationAssist(unittest.TestCase):
                 out.writestr(name, content)
         return self.init(mod)
 
+    def test_context_index_never_approves_siblings(self):
+        original = "The sky is clear."
+        for version in (1, 2):
+            self.append(version, "ContextReviewSky", original + "\n  The wind is quiet.\n  " +
+                        ("Go east." if version == 1 else "Go west."))
+        mod = self.root / "weather.zip"
+        with zipfile.ZipFile(self.cfg.mod) as z, zipfile.ZipFile(mod, "w") as out:
+            for name in z.namelist():
+                content = z.read(name)
+                if name == "i18n.json":
+                    payload = json.loads(content)
+                    for f, t, pos in [(original, "天晴。", 2), ("The wind is quiet.", "风平。", 5+len(original))]:
+                        payload["typeB"][STORY].append(dict(pN="ContextReviewSky", f=f, t=t, pos=pos, fileName="menu.twee"))
+                    content = json.dumps(payload).encode()
+                out.writestr(name, content)
+        items = [x for x in self.init(mod) if x["name"] == "ContextReviewSky" and x["candidates"]]
+        self.assertEqual(len(items), 2)
+        ids = [x["id"] for x in items]
+        entry = dict(type="context", run=items[0]["run"], name="ContextReviewSky", old_start_cp=0, new_start_cp=0,
+                     spans=[ids], window="=test", action="accept", translation="忽略")
+        path = self.root/"order.jsonl"
+        args = ("review", "--assist", "contexts", "--context-index", path)
+        for bad in (dict(run="other"), dict(spans=[ids, ids]), dict(name="Other"), dict(spans=[["unknown"]])):
+            write_lines(path, [dict(entry, **bad)])
+            self.assertEqual(self.cli(*args, code=3)["code"], "CONTEXT_INDEX")
+        write_lines(path, [entry])
+        sheet = Path(self.cli(*args)["assist"]["csv"])
+        batch = list(decisions(sheet))
+        self.assertEqual([x["action"] for x in batch], ["", ""])
+        self.assertEqual(batch[0]["change"], "'=test")
+        path2 = self.root/"answers.jsonl"
+        write_lines(path2, [dict(id=ids[0], run=entry["run"], action="accept")])
+        resumed = self.cli(*args, "--review", path2)["assist"]
+        self.assertEqual((resumed["eligible"], resumed["carried"]), (1, 1))
+        rows = list(decisions(Path(resumed["csv"])))
+        self.assertEqual([(r["id"], r["action"]) for r in rows], [(ids[1], ""), (ids[0], "accept")])
+        self.assertEqual(self.cli("review", "--review", resumed["csv"])["validation"]["review_actions"], 1)
+
     def test_bad_callback_title_only_and_cumulative_review(self):
         original, bad = link("Return", "Hall", 1), link("返回", "Hall", 3)
         rows = self.old_link("Return", original, bad)

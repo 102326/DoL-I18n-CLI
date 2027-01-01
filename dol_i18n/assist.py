@@ -6,7 +6,7 @@ import re
 from collections import Counter, defaultdict
 
 from . import descriptions, elision, pronouns
-from .common import dumps, hashfile, require, safe_cell, sha
+from .common import dumps, hashfile, read_lines, require, safe_cell, sha
 from .drafts import DRAFT_FIELDS, prioritize, stage
 from .focus import LATIN, boundaries, display_rows, select, visible
 from .labels import _tokens, caption, mixed_address, outside_label, project, protected, title
@@ -15,7 +15,7 @@ from .validation import PassageChecks
 
 PLAIN = re.compile(r"[A-Za-z][A-Za-z '.,:;!?-]{4,119}")
 DISPLAY = ("memory", "candidate", "write", "repair")
-MODES = ("display", "labels", "slots", "drafts", "pronouns", *DISPLAY, "check", "logic", "script", "blocked", "qa")
+MODES = ("contexts", "display", "labels", "slots", "drafts", "pronouns", *DISPLAY, "check", "logic", "script", "blocked", "qa")
 COLUMNS = ("queue", "display_text", "action", "translation", "suggested_action", "suggestion", "reference_text",
            "protected_text", "basis", "link_label", "candidate_errors", "source_id", "source", "examples",
            *(k for k in FIELDS if k not in ("action", "translation")))
@@ -273,10 +273,75 @@ def _call_sites(rows, offers):
     return {name: counts[name] for name in sorted(names)}
 
 
+def context_batch(run, rows, chosen, index, limit, checks, stats):
+    """The audit index orders the work. Only the current run supplies review data."""
+    current = {r["id"]: r for r in rows}
+    pending = {r["id"] for r in chosen if r["decision"] == "review"}
+    seen, batch = set(), []
+    groups = spans = eligible = shown_groups = 0
+    queues = Counter()
+    for group in read_lines(index):
+        require(isinstance(group, dict), "CONTEXT_INDEX", "需要逐行的上下文索引")
+        if group.get("type") == "field":
+            continue
+        chunks = group.get("spans")
+        require(group.get("type") == "context" and group.get("run") == run
+                and all(type(group.get(k)) is int and group[k] >= 0 for k in ("old_start_cp", "new_start_cp"))
+                and isinstance(group.get("window"), str) and isinstance(chunks, list) and chunks,
+                "CONTEXT_INDEX", "索引缺少当前批次或差异摘要，请重新生成", 3)
+        items = []
+        for number, chunk in enumerate(chunks, 1):
+            require(isinstance(chunk, list) and chunk, "CONTEXT_INDEX", "无效的分段")
+            active = False
+            for uid in chunk:
+                require(isinstance(uid, str) and uid in current and uid not in seen,
+                        "CONTEXT_INDEX", "未知或重复的位置", 3)
+                seen.add(uid)
+                row = current[uid]
+                require(row["name"] == group.get("name") and row["kind"] == "passage"
+                        and row["issues"] == ["context_changed"] and len(row["candidates"]) == 1,
+                        "CONTEXT_INDEX", "上下文目标或候选不符", 3)
+                if uid in pending:
+                    items.append((number, row))
+                    active = True
+            spans += active
+        if not items:
+            continue
+        groups += 1
+        eligible += len(items)
+        if len(batch) >= limit:
+            continue
+        shown_groups += 1
+        for number, row in items[:limit-len(batch)]:
+            errors = checks.explicit(row, row["candidates"][0])
+            queue = "repair" if errors else "context"
+            queues[queue] += 1
+            item = next(template(run, [row], (), ()))
+            batch.append(dict(item, queue=queue, scope=group["spans"][0][0], span=number,
+                              old_start_cp=group["old_start_cp"], new_start_cp=group["new_start_cp"],
+                              change=group["window"], protected_text=protected(row["original"]),
+                              candidate_errors=",".join(errors)))
+    require(seen, "CONTEXT_INDEX", "没有正文位置")
+    stats.update(indexed=len(seen), eligible=eligible, groups=groups, spans=spans,
+                 shown_groups=shown_groups, shown=len(batch), queues=dict(queues))
+    return batch
+
+
 def assist(output, run, data, args, digest):
     rows = data["rows"]
     chosen, outside, _ = select(rows, args.focus, data.get("old"))
     stats = dict(mode=args.assist, source_sha256=digest, outside_pending=outside)
+    if args.assist == "contexts":
+        carried = _carried(run, data, args.review, digest)
+        stats["carried"] = len(carried)
+        batch = context_batch(run, rows, chosen, args.context_index, args.limit or 50,
+                              PassageChecks.from_units(data["units"]), stats)
+        if batch and not args.dry_run:
+            fields = ("queue", "scope", "span", "change", "original", "candidates", "action", "translation",
+                      "candidate_errors", "protected_text", "old_start_cp", "new_start_cp",
+                      *(k for k in FIELDS if k not in ("original", "candidates", "action", "translation")))
+            _save(output, run, args.assist, digest, fields, batch + carried, stats)
+        return stats
     if args.assist == "pronouns":
         carried = _carried(run, data, args.review, digest)
         checks = PassageChecks.from_units(data["units"])

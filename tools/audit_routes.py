@@ -48,7 +48,28 @@ def feat_field(before, after, hist, pos, f, t):
         return item[2]
 
 
-def review_indexes(records, out):
+def change_window(old, new):
+    """First to last changed line, relative to this unit. Interior may include unchanged lines."""
+    if old == new:
+        return "局部单元相同"
+    a, b = old.split("\n"), new.split("\n")
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    x, y = len(a), len(b)
+    while min(x, y) > i and a[x-1] == b[y-1]:
+        x -= 1
+        y -= 1
+
+    def side(lines, end):
+        if end == i:
+            return "空"
+        return f"{i+1}–{end} " + lines[i].strip()[:100]
+
+    return f"旧 {side(a, x)} → 新 {side(b, y)}"
+
+
+def review_indexes(records, out, run, windows):
     """Share diff navigation only. Never infer decisions across IDs."""
     groups = defaultdict(list)
     fields = defaultdict(list)
@@ -66,7 +87,7 @@ def review_indexes(records, out):
             spans = defaultdict(list)
             for pos, r in sorted(items):
                 spans[r["preceding_marks"]].append((pos, r))
-            yield dict(type="context", name=name, old_start_cp=old, new_start_cp=new,
+            yield dict(type="context", run=run, window=windows[name, old, new], name=name, old_start_cp=old, new_start_cp=new,
                        spans=[ids(chunk) for chunk in spans.values()])
         for (name, field), items in fields.items():
             yield dict(type="field", name=name, field=field, ids=items)
@@ -122,6 +143,7 @@ def assess(pair, receipt, ref, gaps, out, index_out=None):
     old_feats, new_feats = feats(a), feats(b)
     prev = None
     records = {}
+    windows = {}
     for k, cat, slot, _ in triage(a, b, old, now, missing):
         kind, n, pos, f = k
         r = missing[k]
@@ -187,6 +209,9 @@ def assess(pair, receipt, ref, gaps, out, index_out=None):
                 and rec["prefix_trace"] and rec["full_line"] and rec["eligible"]):
             rec["scope_pair"] = [codepoint(left.extra, j)-u, i-v]
             rec["preceding_marks"] = len(marks)
+            pair_key = (n, *rec["scope_pair"])
+            if pair_key not in windows:
+                windows[pair_key] = change_window(old_block, block)
     reference, _ = community(ref, b)
     ensure(records.keys() == missing.keys() == reference.keys()-now.keys(), "partition")
     counts = defaultdict(Counter)
@@ -198,7 +223,7 @@ def assess(pair, receipt, ref, gaps, out, index_out=None):
             counts[rec["route"]].update(n=1, same=int(rec.get("equal", False)))
             print(dumps(rec), file=h)
     if index_out:
-        review_indexes(records, index_out)
+        review_indexes(records, index_out, result["run"], windows)
     print(dumps(dict(counts)))
 
 
