@@ -198,14 +198,22 @@ def apply(run, rows, refs, path, checks):
     return retired
 
 
-def finalize(run, rows, refs, path=None, *, units, history=False):
+def finalize(run, rows, refs, path=None, *, units, history=False, actor_module=False):
     roles = set()
     if not history or any(r.get("person_description") for r in rows):
         units = list(units)
     if not history and any(r.get("lower_name") for r in rows):
         lower = lower_names.Context(units)
-    checks = PassageChecks.from_units(units)
+    if actor_module:
+        from .actor_module import ActorChecks
+        require(not history, "ACTOR_SCOPE", "独立人物模块不接受历史审批", 3)
+        checks = ActorChecks.bound(rows, units)
+    else:
+        checks = PassageChecks.from_units(units)
     retired = apply(run, rows, refs, path, checks)
+    if actor_module:
+        require(all(r["decision"] in ("review", "approved") for r in rows),
+                "ACTOR_SCOPE", "不能跳过配套模块的任何位置", 3)
     selected = defaultdict(list)
     for r in rows:
         if r["translation"]:

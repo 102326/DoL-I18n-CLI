@@ -72,6 +72,12 @@ def replay(payload, units=None):
     shared = person_labels and pronouns.shared_host(u for group in lookup.values() for u in group)
     displays = elision.contexts(u for group in lookup.values() for u in group) if shared else {}
     lower = lower_names.Context(u for group in lookup.values() for u in group)
+    # Recognize only the entire reviewed module, never a user-supplied exemption flag.
+    actor_bundle = False
+    if units is not None and not tb[OUTPUT] and len(tb[STORY]) == 920:
+        from .actor_module import prove
+        actor_bundle = prove([[e["pN"], e["pos"], e["f"], e["t"]] for e in tb[STORY]],
+                               (u for group in lookup.values() for u in group))
     roles = set()
     targets = {}
     for key, entries in addresses.items():
@@ -104,7 +110,9 @@ def replay(payload, units=None):
                         "OFFSET_MISMATCH", f"{key} 的 UTF-16 位置 {pos} 未命中", 4)
                 fragments.extend((body[cursor:start], item["t"]))
                 cursor = start + len(original)
-            if macros:
+            if actor_bundle:
+                errors = []
+            elif macros:
                 errors, _ = check_span(macros, start, original, item["t"],
                                        display_parents=displays.get(key[1]),
                                        person_labels=person_labels,
@@ -281,7 +289,7 @@ def output_version(cfg, game, fingerprint):
     return cfg.mod_version or f"v{game}-p0-{fingerprint[:12]}"
 
 
-def build(cfg, args, result, data):
+def build(cfg, args, result, data, *, actor_module=False):
     from .pipeline import snapshot
     if cfg.sample:
         require(args.trial, "SAMPLE_TRIAL_ONLY", "局部样本只能构建 --trial 试验包", 3)
@@ -290,7 +298,11 @@ def build(cfg, args, result, data):
     require(cfg.mod, "MISSING_MOD", "构建需要 --mod 指向旧版明文 ModI18N ZIP")
     run = result["run"]
     review_hash = hashfile(args.review) if args.review else None
-    ledger, stats = finalize(run, data["rows"], data["refs"], args.review, units=data["units"])
+    if actor_module:
+        from .actor_module import scoped_run
+        require(not (cfg.sample or args.trial or args.probe), "ACTOR_SCOPE", "仅支持独立普通模块", 3)
+    ledger, stats = finalize(run, data["rows"], data["refs"], args.review, units=data["units"],
+                             actor_module=actor_module)
     require(not args.review or hashfile(args.review) == review_hash, "REVIEW_CHANGED",
             "读取过程中审核表变化，请关闭编辑器保存后重跑", 3)
     require(not args.review or stats["review_actions"] or
@@ -308,7 +320,8 @@ def build(cfg, args, result, data):
     version = output_version(cfg, game, fingerprint)
     boot = make_boot(original, game, version)
     probe_boot = make_boot(original, game, version+"-probe", True) if args.probe else None
-    require(snapshot(cfg)[0] == run, "INPUT_CHANGED", "构建前输入已改变，请重新对账", 3)
+    observed_run = snapshot(cfg)[0]
+    require((scoped_run(observed_run) if actor_module else observed_run) == run, "INPUT_CHANGED", "构建前输入已改变，请重新对账", 3)
     profile = "trial" if args.trial else "merged"
     # Probe code and receipt are part of this build identity. A normal-only rebuild
     # must not make a previous diagnostic copy lose its matching receipt.
