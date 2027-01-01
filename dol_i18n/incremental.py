@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import zipfile
 
-from .common import (STORY, dumps, hashfile, read_json, read_lines, require,
+from .common import (OUTPUT, STORY, dumps, hashfile, read_json, read_lines, require,
                      safe_cell, sha, write_csv, write_json, write_lines)
 from .dictionary import game_dep, inspect_mod
 from .guard_migration import actor_trace, guarded_payload
@@ -109,6 +109,7 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
+    feats = {}
     omissions = {}
     mixed, choices, links = {}, {}, {}
     local, prefixes, displays, actors, visible = {}, {}, {}, {}, {}
@@ -174,6 +175,15 @@ def deliver(cfg, result, data):
                     bucket, flag = local, "unchanged_widget"
                 bucket[k] = entry
                 candidates[k] = {"flags": [flag]}
+            from .feat_migration import recover as feat_rows
+            feats = feat_rows(pins[:3], before, after, old, data, ledger, baseline, hints=True)
+            if feats:
+                # portable() shares the strict script list until the first JS addition.
+                scripts = list(value["typeB"][OUTPUT])
+                for k, (item, proof) in feats.items():
+                    scripts.append(item)
+                    candidates[k] = {"flags": ["feat_"+proof["field"]]}
+                value["typeB"][OUTPUT] = sorted(scripts, key=lambda r: (r["fileName"], r["pos"]))
     actual = locate(value, after, legacy=False)
     require(all(k in actual and actual[k][0] == v[0] for k, v in baseline.items()),
             "STRICT_DRIFT", "兼容结果改变了严格版译文", 4)
@@ -207,7 +217,9 @@ def deliver(cfg, result, data):
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
     stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
-    if omissions:
+    if feats:
+        stem = "incremental-m1n-"
+    elif omissions:
         stem = "incremental-m1l-"
     elif mixed:
         stem = "incremental-m1k-"
@@ -262,6 +274,9 @@ def deliver(cfg, result, data):
         if choices:
             write_lines(stage/"choices.jsonl", (proof for _, proof in choices.values()))
             meta.update(choice_entries=len(choices), choices_sha256=hashfile(stage/"choices.jsonl"))
+        if feats:
+            write_lines(stage/"feats.jsonl", (proof for _, proof in feats.values()))
+            meta.update(feat_entries=len(feats), feats_sha256=hashfile(stage/"feats.jsonl"))
         if omissions:
             write_lines(stage/"omissions.jsonl", (proof for _, proof in omissions.values()))
             meta.update(omission_entries=len(omissions), omissions_sha256=hashfile(stage/"omissions.jsonl"))
@@ -274,6 +289,7 @@ def deliver(cfg, result, data):
         if dest.exists():
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
                     and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
+                    and (not feats or hashfile(dest/"feats.jsonl") == meta["feats_sha256"])
                     and (not omissions or hashfile(dest/"omissions.jsonl") == meta["omissions_sha256"])
                     and (not mixed or hashfile(dest/"mixed.jsonl") == meta["mixed_sha256"])
                     and (not choices or hashfile(dest/"choices.jsonl") == meta["choices_sha256"])
@@ -286,6 +302,8 @@ def deliver(cfg, result, data):
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
+    if feats:
+        meta["feats"] = str(dest/"feats.jsonl")
     if omissions:
         meta["omissions"] = str(dest/"omissions.jsonl")
     if mixed:
