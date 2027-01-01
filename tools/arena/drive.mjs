@@ -1,0 +1,108 @@
+import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
+import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {persist} from './persist.mjs';
+import {observe} from './calls.mjs';
+import {probe} from './probe.mjs';
+
+const require = createRequire(import.meta.url);
+const {chromium} = require(process.env.ARENA_PLAYWRIGHT || 'playwright');
+const ge = require(path.resolve(process.env.GE_HOME,'runtime.cjs'));
+const [base, batch, ...runs] = process.argv.slice(2);
+const dest = path.join(base, batch);
+assert.match(batch,/^[a-zA-Z0-9_-]+$/);
+mkdirSync(dest);
+const hash = b=>createHash('sha256').update(b).digest('hex');
+const store=(file, value)=>writeFileSync(path.join(dest,file+'.json'), JSON.stringify(value), {flag:'wx'});
+async function run(browser,ver,arm){
+  const root = path.join(base,ver);
+  const spec = JSON.parse(readFileSync(path.join(root,'spec.json')));
+  const [route,negative] = arm.split('-');
+  const files = new Map();
+  const installed=[];
+  for (const [name,digest] of Object.entries(spec.assets)){
+    const content = readFileSync(path.join(spec.directory,name));
+    assert.equal(hash(content),digest);
+    files.set(name,content);
+  }
+  const list = [];
+  if(negative) list.push('prior');
+  if(route!=='base') list.push(route);
+  const data = list.map(name=>{
+    const bytes=readFileSync(path.join(root,name+'.zip'));
+    assert.equal(hash(bytes),spec.packages[name+'.zip']);
+    installed.push({version:name==='typeb'?'v'+ver+'-arena':'1.0.0',name:({prior:'ArenaPrior',typeb:'ModI18N',hybrid:'ArenaDisplay'})[name],sha256:hash(bytes),scripts:[]});
+    return bytes.toString('base64');
+  });
+  const seedBytes=readFileSync(path.join(base,'seeds.json'));
+  assert.equal(hash(seedBytes),'7645832b868272f188e387d3f29009f23ae86d36245088229761a140de9412ef');
+  const seeds=JSON.stringify(JSON.parse(seedBytes));
+  const html = readFileSync(path.join(root,'index.html'),'utf8');
+  files.set('index.html',html.replace('/*PACKS*/',()=> 'window.modDataValueZipList='+seeds+';window.modDataValueZipList.push(...'+JSON.stringify(data)+');'));
+  const ctx = await browser.newContext({serviceWorkers:'block',viewport:{width:1440,height:960}});
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(10000);
+  const result = {ver,arm,browser:browser.version(),errors:[],dialogs:[],installed};
+  const start = performance.now();
+  try {
+    await page.route('**/*',r=>{
+      const url=new URL(r.request().url());
+      if(url.origin!=='http://127.0.0.1')return r.abort();
+      const name=url.pathname.slice(1);
+      if(name==='modList.json')return r.fulfill({json:[]});
+      return files.has(name)?r.fulfill({body:files.get(name),contentType:name.endsWith('.js')?'application/javascript':'text/html; charset=utf-8'}):r.fulfill({status:404});
+    });
+    page.on('console',m=>{if(/Passout Gwylan Hot Cold/.test(m.text()))(result.targetLogs??=[]).push([m.type(),m.text().slice(0,130)]);if(m.type()==='error'&&!m.text().includes('Failed to load resource'))(result.console??=[]).push(m.text().slice(0,160))});
+    page.on('pageerror',e=>result.errors.push(e.message.slice(0,160)));
+    page.on('dialog',d=>{result.dialogs.push(d.message().slice(0,250));return d.dismiss()});
+    await page.goto('http://127.0.0.1/index.html',{waitUntil:'domcontentloaded',timeout:45000});
+    await page.locator('#startSelectionDefault button').waitFor({state:'attached',timeout:35000});
+    result.readyMs=performance.now()-start;
+    const box=page.locator('#ui-dialog #checkbox--verify');
+    await box.waitFor();
+    assert.match(await box.evaluate(x=>x.closest('label').textContent),/18 years of age|18岁|十八岁/);
+    await page.waitForTimeout(1450); await box.check();
+    await page.locator('#ui-dialog button').filter({hasText:/^Enter$|^进入游戏$/}).click();
+    await box.waitFor({state:'hidden'});
+    result.info=await page.evaluate(()=>({versions:window.modUtils.getModListNameNoAlias().slice(-3).map(name=>[name,window.modUtils.getModAndFromInfo(name)?.mod?.version]),game:window.StartConfig.version,loader:window.modUtils.getModLoaderVersion?.(),
+      mods:window.modUtils.getModListNameNoAlias(),receipt:window.DolArenaReceipt}));
+    assert.equal(result.info.game,ver);
+    if(installed.length) result.ge=await ge.inspectLoadedMods(page,installed,{checkOrder:true});
+    if(process.env.ARENA_SAVE==='1'){
+      assert(!negative && route!=='base');
+      result.save={};
+      await persist(page,ctx,files,html.replace('/*PACKS*/',()=> 'window.modDataValueZipList='+seeds+';'),route,spec,result.save);
+      console.log(ver,arm,'saved, loaded and restored');
+      return;
+    }
+    if(process.env.ARENA_CALLS==='1'){
+      assert(!negative);
+      result.trace=await observe(page,spec,route);
+      console.log(ver,arm,result.trace);
+      assert.deepEqual(result.trace.calls,['he','his','persons','person']);
+      assert.deepEqual(result.trace.state,['his',"quiet man's",1,0]);
+      assert(!result.trace.error);
+      return;
+    }
+    result.probe=await page.evaluate(probe,{spec,route,negative:!!negative});
+    if(result.probe.bad.length || result.probe.errors.length || !result.probe.summary.stable) process.exitCode=1;
+    console.log(ver,arm,result.ge?.order,result.info.receipt,result.probe.summary,result.errors.length,result.dialogs.length);
+  } catch(e) {
+    result.failure=String(e).slice(0,400);
+    console.log(ver,arm,result.failure,result.errors.slice(0,2),result.dialogs.slice(0,2));process.exitCode=1;
+  } finally {
+    store(ver+'-'+arm,result);
+    await ctx.close();
+  }
+}
+const browser=await chromium.launch({channel:'chrome',headless:true});
+try {
+  for(const task of runs){
+    const [minor,arm]=task.split(':');
+    assert.match(task,/^(13|14):(base|typeb|hybrid)(-prior)?$/);
+    await run(browser,'0.5.'+minor+'.8',arm);
+    if(process.exitCode)break;
+  }
+} finally { await browser.close(); }
