@@ -51,8 +51,67 @@ def output_leaf(block):
     return True
 
 
-def display(block, at, f, t, opaque, start):
-    if _UNCERTAIN.search(block) or _RAW.search(block) or "''" in f+t:
+def neighborhood(body, extra, pos, f):
+    start = codepoint(extra, pos)
+    if start < 0 or not body.startswith(f, start) or "\n" in f:
+        return None
+    line = body.rfind("\n", 0, start)
+    end = body.find("\n", start + len(f))
+    if line < 0 or end < 0:
+        return None
+    low = body.rfind("\n", 0, line)+1
+    high = body.find("\n", end+1)
+    chunk = body[low:high if high >= 0 else len(body)]
+    if not all(v.strip() for v in chunk.split("\n")) or body.find(chunk) != body.rfind(chunk):
+        return None
+    return chunk, start-low
+
+
+def outside_links(block, at, f):
+    """Fixed pair only. Match complete sibling link containers, never their payloads."""
+    from .prefix_migration import _UNSAFE, _DELAY
+    header = MACRO.match(block)
+    if (not header or not re.fullmatch(r"""widget\s+["']\w+["']""", header[1])
+            or not block.endswith("<</widget>>") or not block.startswith(f, at)
+            or len(f.split()) < 3):
+        return False
+    body = block[header.end():-len("<</widget>>")]
+    # endevent is a game widget in base-combat/end.twee, not an endNAME closer.
+    if _UNSAFE.search(body) or _DELAY.search(body.replace("<<endevent>>", "")):
+        return False
+    rest = MACRO.sub("", body)
+    if _RAW.search(rest) or re.search(r"<<|>>|\]\]|<[^>]*\bon\w+\s*=", rest, re.I):
+        return False
+    stack = []
+    links = 0
+    link_start = 0
+    for m in MACRO.finditer(body):
+        parts = m[1].split()
+        if not parts or "<<" in m[1] or ">>" in m[1]:
+            return False
+        key = parts[0]
+        if key in ("if", "switch", "link"):
+            if key == "link":
+                if "link" in stack or not re.fullmatch(r"link \[\[[^\[\]\r\n]+\]\]", m[1]):
+                    return False
+                links += 1
+                link_start = header.end()+m.start()
+            stack.append(key)
+        elif key.startswith("/"):
+            if key == "/link" and link_start <= at < header.end()+m.end():
+                return False
+            if len(parts) != 1 or not stack or stack.pop() != key[1:]:
+                return False
+        elif key in ("else", "elseif", "case", "default"):
+            if not stack or stack[-1] != ("if" if key in ("else", "elseif") else "switch"):
+                return False
+        elif _RAW.search(m[0]) or key.lower().startswith("link"):
+            return False
+    return bool(links and not stack)
+
+
+def display(block, at, f, t, opaque, start, *, linked_line=False):
+    if _UNCERTAIN.search(block) or (_RAW.search(block) and not linked_line) or "''" in f+t:
         return None
     # SugarCube expands ?name templates even without <<...>> markup.
     if re.search(r"\?[a-zA-Z_]", f) or re.search(r"\?[a-zA-Z_]", t):
@@ -67,7 +126,11 @@ def display(block, at, f, t, opaque, start):
     if any(i < start+end and j > start+at and not (left and i == start+at and j == start+end)
            for i, j in opaque):
         return None
-    if left and right and output_leaf(block):
+    if linked_line:
+        if not outside_links(block, at, f):
+            return None
+        mode = "outside_link"
+    elif left and right and output_leaf(block):
         f, t = left[1], right[1]
         mode = "terminal_output"
     elif not left and not right:
@@ -95,6 +158,7 @@ def recover(pins, before, after, old, data, ledger, occupied):
         if row["kind"] == "passage" and row["name"] in wanted:
             k = row["name"], row["pos"], row["original"]
             rows[k] = None if k in rows else row
+    old_counts = Counter((n, f) for kind, n, _, f in old if kind == "passage" and n in wanted)
     indexes = {}
     found = {}
     for ref, rec in zip(data["refs"], ledger):
@@ -132,6 +196,12 @@ def recover(pins, before, after, old, data, ledger, occupied):
                 or row["path"].split("/")[-1] != ref["filename"]):
             continue
         mode = display(block, at, f, t, x[n][1], start)
+        if (not mode and row["issues"] == ["context_changed"] and row["refs"] == [ref["id"]]
+                and row["candidates"] == [t] and old_counts[n, f] == 1
+                and block.count(f) == 1 and _RAW.search(block)):
+            window = neighborhood(before.passages[n], left, pos, f)
+            if window and window == neighborhood(after.passages[n], right, moved, f):
+                mode = display(block, at, f, t, x[n][1], start, linked_line=True)
         if not mode:
             continue
         require(key not in found, "WIDGET_CONFLICT", "同一显示位置重复绑定", 4)

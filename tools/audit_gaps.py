@@ -15,6 +15,7 @@ from dol_i18n.pack import target
 from dol_i18n.pipeline import checked
 from dol_i18n.sources import compiled, astrals, codepoint
 from dol_i18n.validation import EMBEDDED
+from dol_i18n.widget_display import neighborhood
 
 
 def community(file, host):
@@ -95,22 +96,6 @@ def capacity(old, now, missing, global_scope=False):
     stock.subtract(map(key, now))
     need = Counter(map(key, missing))
     return sum((stock & need).values())
-
-
-def neighborhood(body, extra, pos, f):
-    start = codepoint(extra, pos)
-    if start < 0 or not body.startswith(f, start) or "\n" in f:
-        return None
-    line = body.rfind("\n", 0, start)
-    end = body.find("\n", start + len(f))
-    if line < 0 or end < 0:
-        return None
-    low = body.rfind("\n", 0, line)+1
-    high = body.find("\n", end+1)
-    chunk = body[low:high if high >= 0 else len(body)]
-    if not all(v.strip() for v in chunk.split("\n")) or body.find(chunk) != body.rfind(chunk):
-        return None
-    return chunk, start-low
 
 
 def audit(pair, receipt, ref, out):

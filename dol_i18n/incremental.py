@@ -229,7 +229,9 @@ def deliver(cfg, result, data):
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
     stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
-    if food:
+    if any(proof["mode"] == "outside_link" for _, proof in visible.values()):
+        stem = "incremental-m1r-"
+    elif food:
         stem = "incremental-m1p-"
     elif descriptions:
         stem = "incremental-m1o-"

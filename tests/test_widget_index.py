@@ -45,3 +45,44 @@ class WidgetIndexTests(unittest.TestCase):
         self.assertFalse(proof("<<print _text_output>>"))
         self.assertFalse(proof(value=t.replace("_text_output", "$state")))
         self.assertFalse(proof(value=t.replace("打开", "<<person3>>打开")))
+
+    def test_link_scope_migration(self):
+        from types import SimpleNamespace
+        from dol_i18n.widget_display import PINS, STORY, recover
+        from dol_i18n.sources import astrals, offset16
+
+        f, t = "A clear morning.", "晴朗的早晨。"
+        link = '<<link [[Go|Park]]>><<person2>><</link>>'
+        line = '\n' + f + '\n'
+        body = '<<if $sun>><<person1>>' + line + '<</if>>' + link
+
+        def run(old, new=None, text=t):
+            def host(prefix, middle):
+                s = prefix + '<<widget "sample">>\n' + middle + '\n<</widget>>'
+                return SimpleNamespace(widgets={"P"}, passages={"P": s}), offset16(astrals(s), s.index(f))
+            left, p = host('<!--📚-->\n', old)
+            right, q = host('', old if new is None else new)
+            row = dict(kind="passage", name="P", pos=q, original=f, decision="review", origin="primary",
+                       host="exact", refs=["x"], state="context_changed", candidates=[text], id="y",
+                       issues=["context_changed"], path="test.twee")
+            ref = dict(name="P", source="mod", group=STORY, id="x", original=f, translation=text,
+                       pos=p, index=0, filename="test.twee", raw={})
+            return recover(PINS, left, right, {("passage", "P", p, f): (text, STORY, 0)},
+                           dict(rows=[row], refs=[ref]), [dict(id="x", status="unresolved")], set())
+
+        for s in (body, link + line + '<<person1>>'):
+            item, = run(s).values()
+            self.assertEqual(item[1]["mode"], "outside_link")
+            self.assertNotEqual(item[1]["old_pos"], item[1]["pos"])
+        for changed in (body.replace("$sun", "$rain"), body.replace("person1", "person2"),
+                        body.replace("Park", "Home"), body.replace("person2", "person3")):
+            self.assertFalse(run(body, changed))
+        for s in (link.replace("<<person2>>", line), body.replace("<</link>>", ""),
+                  body.replace(link, '<<link [[Go]]>>'+link+'<</link>>'),
+                  body + line, link + line, body + '<<timed 1s>><</timed>>',
+                  '<<capture _x>>' + body + '<</capture>>', body + '<<addinlineevent>>',
+                  '<<if true>>' + line + link, body + '<<run f()>>',
+                  body + '<<linkreplace "Go">><</linkreplace>>', body + '<<defer>>'):
+            with self.subTest(s=s):
+                self.assertFalse(run(s))
+        self.assertFalse(run(body, text="晴天<<person2>>"))
