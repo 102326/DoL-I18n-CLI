@@ -451,6 +451,8 @@ def human(name, result):
         print("严格试装包与兼容试验包二选一。仍待审核，不可发布。")
         print("兼容试验包", inc["package"])
         print("待处理清单", inc["queue"], dumps(inc["counts"]))
+        if inc.get("display_entries"):
+            print("首遍显示文本试迁移", inc["display_entries"], "条，依据见", inc["displays"])
         if inc.get("prefix_entries"):
             print("普通 Passage 前缀试迁移", inc["prefix_entries"], "条，依据见", inc["prefixes"])
         if inc.get("widget_entries"):

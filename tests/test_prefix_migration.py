@@ -57,3 +57,41 @@ class PrefixChecks(unittest.TestCase):
         self.assertFalse(renames(host("He","yes"),host("he","yes")))
         new.passages["Dup"]=new.passages["Helpers"]
         self.assertFalse(renames(old,new))
+
+class FirstDisplayChecks(unittest.TestCase):
+    def check_display(self, a, b, text="打开", original="Open now"):
+        from dol_i18n.prefix_migration import display_scope
+        scope = display_scope(a, b)
+        if not scope:
+            return None
+        l, x = bound(a)
+        r, y = bound(b)
+        x["original"] = y["original"] = original
+        return witness(scope, l, r, x, y, text)
+
+    def test_only_subsequent_actions_change(self):
+        start = "📚\n<<if $ok>>\nOpen now\n<</if>>\n"
+        a, b = start+"[[A|Desk]]", start+"[[B|Door]]"
+        rec = self.check_display(a, b)
+        self.assertIn("display_sha256", rec)
+        self.assertEqual(rec["old_pos"], start.index("Open")+1)
+        self.assertIsNone(stable_prefix(a, b, {}))
+        for change in ("<<person1>>", "<<set $x to 1>>", "<<if $other>>"):
+            self.assertIsNone(self.check_display(a, b.replace("📚", change)))
+        self.assertIsNone(self.check_display(a, b, "打开<<run foo()>>"))
+
+    def test_not_an_independent_display(self):
+        for head, tail in (("<<link 'A'>>", "<</link>>"), ("<<custom>>", "<</custom>>"),
+                           ("<<timed 1s>>", "<</timed>>"), ("<<for true>>", "<</for>>"),
+                           ("<<set $v to '", "'>>"), ("[[Desk|", "]]"), ("<span title='", "'>"),
+                           ("Lead", "<<run foo()>>"), ("Lead", "<<include 'Actor'>>"), ("", "Next")):
+            start = head+"\nOpen now\n"+tail+"\n"
+            self.assertFalse(self.check_display(start+"A", start+"B"), head)
+        part = "Hello\nOpen now\nEnd\n"
+        self.assertFalse(self.check_display(part+"A", part+"B", original="Open"))
+        word = "Hello\nOpen.\nEnd\n"
+        self.assertFalse(self.check_display(word+"A", word+"B", original="Open."))
+        for line in ("Open now <<He>>", "Open now <<print $size>>",
+                     "Open now <<generateRandomTeacher 2>>", "Open now <<= $photo>>"):
+            start = "Hello\n"+line+"\nEnd\n"
+            self.assertFalse(self.check_display(start+"A", start+"B", line.replace("Open", "打开"), line))

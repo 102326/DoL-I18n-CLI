@@ -6,7 +6,7 @@ import re
 from .branches import _widgets, _UNCERTAIN
 from .common import sha
 from .migration import ensure, linked
-from .prefix_migration import prefix_witness, renames, stable_prefix
+from .prefix_migration import display_scope, display_witness, prefix_witness, renames, stable_prefix
 from .sources import Unit, _source_files, codepoint
 from .validation import EMBEDDED
 
@@ -94,7 +94,9 @@ def witness(scopes, before, after, prior, row, text):
             or any(key in original+text for key in ("cn_name", "pattern_options", "_text_output"))):
         return None
     if after.untagged:
-        return prefix_witness(scopes, before, after, prior, row)
+        if "aliases" in scopes:
+            return prefix_witness(scopes, before, after, prior, row)
+        return display_witness(scopes, before, after, prior, row, text)
     old_pos = codepoint(before.extra, prior["pos"])
     new_pos = codepoint(after.extra, row["pos"])
     for name, previous, start, end, block in scopes:
@@ -112,6 +114,8 @@ def additions(cfg, state, data, ledger, previous, before, after, old, baseline):
         aliases = renames(before, after)
         for name in {r["name"] for r in data["rows"] if r["issues"] == ["context_changed"]} & plain:
             scope = stable_prefix(before.passages[name], after.passages[name], aliases)
+            if not scope:
+                scope = display_scope(before.passages[name], after.passages[name])
             if scope:
                 scopes[name] = scope
     if not scopes:

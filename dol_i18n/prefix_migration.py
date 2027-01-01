@@ -3,6 +3,7 @@ from collections import defaultdict
 import re
 
 from .common import sha
+from .macros import MACRO
 from .pronouns import _PRESERVED
 from .validation import EMBEDDED
 
@@ -55,6 +56,11 @@ def stable_prefix(old, new, aliases):
         if not call or call[1] not in aliases or y != "<<" + aliases[call[1]] + ">>":
             return None
         used[call[1]] = aliases[call[1]]
+    scope = _common_prefix(old, new)
+    return dict(scope, aliases=used) if scope else None
+
+
+def _common_prefix(old, new):
     end = 0
     for a, b in zip(old.splitlines(True), new.splitlines(True)):
         if a != b:
@@ -62,7 +68,7 @@ def stable_prefix(old, new, aliases):
         end += len(a)
     if end == 0:
         return None
-    return dict(prefix_end=end, prefix_sha256=sha(new[:end]), aliases=used)
+    return dict(prefix_end=end, prefix_sha256=sha(new[:end]))
 
 
 def prefix_witness(scope, before, after, prior, row):
@@ -91,3 +97,49 @@ def prefix_witness(scope, before, after, prior, row):
     if not pos <= end < following < scope["prefix_end"] or not body[following:].strip():
         return None
     return dict(scope, old_pos=prior["pos"], offset=pos)
+
+
+# Only display text read on first pass. Later actions may differ, so do not
+# infer safety for delayed text, scripts, raw arguments, or reusable widgets.
+_DELAY = re.compile(
+    r'<<\s*/?\s*(?:linkreplace|click|mouseover|repeat|redo|type|cycle|listbox|'
+    r'event|on|actions|linkappend|linkprepend|textbox|textarea|newcycle)\b|'
+    r'<<\s*/\s*(?!(?:if|switch|link)\s*>>)|<<\s*end[A-Za-z_]\w*\b|'
+    r'<(?:script|style|textarea|code|pre|html)\b|\\\r?\n|\{\{\{|@@', re.I)
+_PROSE = re.compile(r"""[a-zA-Z0-9 \t.,!?'"“”‘’…\-–—:;()]+""")
+_CHINESE = re.compile(r"""[\u3400-\u9fff0-9a-zA-Z \t，。！？、：；“”‘’「」『』…—（）·～.,!?'"()\-]+""")
+
+
+def display_scope(old, new):
+    if old == new or any(_UNSAFE.search(s) or _DELAY.search(s) for s in (old, new)):
+        return None
+    return _common_prefix(old, new)
+
+
+def display_witness(scope, before, after, prior, row, text):
+    f = row["original"]
+    # Dynamic expressions (including nested macros) need separate ownership
+    # and execution evidence. Do not import helpers from a reference package.
+    # Standalone labels lack sentence context (e.g. a clothing term).
+    if not (_PROSE.fullmatch(f) and _CHINESE.fullmatch(text)
+            and re.search(r"[a-zA-Z][ \t]+[a-zA-Z]", f) and re.search("[\u3400-\u9fff]", text)):
+        return None
+    proof = prefix_witness(scope, before, after, prior, row)
+    if not proof:
+        return None
+    pos, body = proof["offset"], after.body
+    start = body.rfind("\n", 0, pos)
+    end = body.find("\n", pos+len(f))
+    if start < 0 or body[start+1:end].strip() != f.strip():
+        return None
+    low = body.rfind("\n", 0, start)+1
+    high = body.find("\n", end+1)
+    chunk = body[low:high]
+    if (not all(v.strip() for v in chunk.split("\n"))
+            or any(u.body.find(chunk) != u.body.rfind(chunk) for u in (before, after))):
+        return None
+    prefix = MACRO.sub("", body[:start])
+    if ("<<" in prefix or prefix.rfind("<") > prefix.rfind(">")
+            or prefix.rfind("[[") > prefix.rfind("]]") or "''" in text):
+        return None
+    return dict(proof, display_sha256=sha(chunk))
