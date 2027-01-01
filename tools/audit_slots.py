@@ -7,7 +7,7 @@ import re
 import sys
 
 from audit_gaps import community, compiled, hashfile, inspect_mod, locate, read_json, ensure, dumps
-from dol_i18n.common import read_lines, STORY
+from dol_i18n.common import read_lines, OUTPUT, STORY
 from dol_i18n.pipeline import checked
 from dol_i18n.macros import MACRO, MacroContext, _VALUE, _CHOICE, display_spans
 from dol_i18n.sources import astrals, codepoint, offset16
@@ -133,17 +133,19 @@ def triage(a, b, old, now, reference):
         yield key, cat, status, v
 
 
-def linked(keys, root, ledger, old):
+def linked(keys, root, ledger, old, *, include_js=False):
     """Count single row to single unresolved old record; reject duplicates."""
     refs, rows = {}, {}
     for ref, rec in zip_longest(read_lines(root/"refs.jsonl"), read_lines(ledger)):
         ensure(ref and rec, "ledger length")
         ensure(ref["id"] == rec["id"], "ledger drift")
         if (rec["status"] != "unresolved" or ref["source"] != "mod" or ref.get("reason")
-                or ref.get("group") != STORY):
+                or ref.get("group") not in ((STORY, OUTPUT) if include_js else (STORY,))):
             continue
-        k = ("passage", ref["name"], ref.get("old_host_pos", ref["pos"]), ref["original"])
-        if old.get(k) == (ref["translation"], STORY, ref["index"]):
+        group = ref["group"]
+        kind = "passage" if group == STORY else "js"
+        k = (kind, ref["name"], ref.get("old_host_pos", ref["pos"]), ref["original"])
+        if old.get(k) == (ref["translation"], group, ref["index"]):
             refs[ref["id"]] = ref["filename"], ref["translation"], k[2]
     for row in read_lines(root/"rows.jsonl"):
         k = row["kind"], row["name"], row["pos"], row["original"]
