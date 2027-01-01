@@ -475,3 +475,19 @@ python -B -X utf8 tools/audit_routes.py @inputs work/m1m work/m1m/bound.jsonl
 - 每组用 featsList 给定逐键输入，按其他档已获分支显示 220 对标题与描述。另按未解锁状态核对 136 个提示，135 个标题隐藏且提示正确，1 个隐藏成就整项不可见，未强制显示。对隐藏项仅确认提示字段实载。未遍历真实菜单筛选、全部系列或替代标题。
 - 原生 earnFeat 宏直接授予 Pocket Change。全局锁、成就软锁、调试、作弊、软模式、吸引力倍率低于 1、属性冻结七组各自阻止写入和弹窗。正常调用只按英文键写入 Date，实际 DOM 弹窗一次，重复调用不改日期对象也不重复弹窗，当前档已获列表正确。各组 PRNG 计数增量 0，无新增断言错误，各有原有 4 次 ResizeObserver 提示。未触发自然游戏整点检查或跑全部 220 项的达成条件，未验存档跨局持久化。
 - 未发现新增位置、标记或被测运行偏差。已查看社区答案，不构成独立盲测或人工语义批准。下一步建议先盘点服装 description 的独立对象键、动态读取和既有中文依赖，避免把成就规则套到所有字符串。
+
+## M1 第十五轮 · 服装 description 与重复原文
+
+沿用第十四轮固定宿主和旧包，普通 build --incremental 自动生成 descriptions.jsonl，按 id、ref、槽位、完整对象摘要和新旧 UTF-16 位置追溯。remaining.csv 标记 clothing_description。仅用于未审核试验版，不改变严格包、账本或现有成就迁移。
+
+- 只接受固定九份 base-clothing 脚本中原版 clothing 数组直接构造的 ClothesItem。两版完整对象必须相同，槽位及 variable 唯一定位，含 modder 的扩展对象不在范围内。仅替换 description 的单行双引号字面量，保留 name、name_cap、variable、index、图案和其他属性。重复原文要求唯一同译并在未解决引用中只命中一个完整对象，不能按同文出现顺序取用。
+- 对照第十三轮缺口清单，882 个位置中迁移 823 条，553 条单一引用，270 条由对象消歧，349 条发生偏移。upper 226、lower 215、head 113、feet 83、legs 59、face 46、under_upper 38、handheld 30、hands 13。按优先级排除占位 10、新增 6、对象已变 31、脚本结构保护 12。变化包括 pattern_name、shopGroup 等，未把整件变化视为一定可复用。拒绝项保留原输出。
+- 0.5.12.13 旧包与 0.5.13.8 社区包全量位置对照。新增 823 条逐字同译，已有条目无损失，逐文件从末尾独立替换重放，九份脚本无额外改动。新版词典 123,605 条。共同位置 122,775 → 123,598 / 203,450（60.3465% → 60.7510%），原始同译 122,380 → 123,203，缺口 79,852。正式待审 193,695，试验复核 16,017。ZIP SHA-256 为 4c7b72f02b0b08c34e56c49d3ebe9a2c7f328d7b571cbef61c1c9a6d7a4f97f6。
+
+### 实载、反例和证据
+
+本机 work/m1o/full.json、verify.py、verify.txt、beforeA、trialA、beforeB、trialB、probeA.mjs、probe.mjs、summaryB.txt。两版做静态对照。Windows Chrome 159、GE 9.0.0-rc.6、0.5.13.8 Thalia 和 Loader 2.102.0 分别加载第十四轮和本轮试验包。核对载体、modUtils 版本及唯一选择、24/25 顺序、Widgets Wardrobe 摘要和实载对象。正常欢迎与菜单后在 Start 进行隔离回放。
+
+- 每包读回 882 个位置，目标中的中文描述由 0 到 823。对每件迁移项用游戏 clone 建副本，测试副本描述优先、删去副本描述后回查、故意失效的副本 index 及按 variable 和 modder 重新定位。逐项用真实 Wikifier 执行衣柜查表和 print 片段。再分别以校鞋、发夹、手套调用完整 wardrobeList，额外信息节点都使用查表描述，未采用副本覆盖。见 game/03-JavaScript/ingame.js 的 clothingData、clothesIndex 和 game/base-clothing/wardrobes.twee 的 wardrobeList。腿部 naked 索引 0、11 的反例在两包都查到 0。
+- A 组逐项通过，但仅屏蔽槽位描述后的 JSON 摘要不同。game/base-clothing/init.js 将同一对象推到 setup.clothes.all，序列化复制后两份不再共享。B 组逐一确认 823 个共享引用，并仅修改取证副本的 all 描述，分别精确复现 A 组两份摘要。两处一并屏蔽后的全表摘要均为 6a89eb4f2d3c76905c552181e08bc1ad78572569d9a99d92ce79993bca4ef5ae。内部标识与图案投影也一致。该差异来自观测方法，未改产品来消除。
+- 未发现新增位置或被测执行误判。B 组各有既有 4 次 ResizeObserver 提示。自有实例与 HTTP 已退出并清理纯缓存。未逐件走购入、穿脱、存读档或实测第三方服装，未验证全 UI 与人工译义。下一步可先对剩余脚本按显示字段和内部标识重新分组，优先寻找能用现有消费者验证的成对字段。

@@ -109,6 +109,7 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
+    descriptions = {}
     feats = {}
     omissions = {}
     mixed, choices, links = {}, {}, {}
@@ -177,12 +178,17 @@ def deliver(cfg, result, data):
                 candidates[k] = {"flags": [flag]}
             from .feat_migration import recover as feat_rows
             feats = feat_rows(pins[:3], before, after, old, data, ledger, baseline, hints=True)
-            if feats:
+            from .clothing_description import recover as clothing_rows
+            descriptions = clothing_rows(pins[:3], before, after, old, data, ledger, baseline)
+            if feats or descriptions:
                 # portable() shares the strict script list until the first JS addition.
                 scripts = list(value["typeB"][OUTPUT])
                 for k, (item, proof) in feats.items():
                     scripts.append(item)
                     candidates[k] = {"flags": ["feat_"+proof["field"]]}
+                for k, (item, _) in descriptions.items():
+                    scripts.append(item)
+                    candidates[k] = {"flags": ["clothing_description"]}
                 value["typeB"][OUTPUT] = sorted(scripts, key=lambda r: (r["fileName"], r["pos"]))
     actual = locate(value, after, legacy=False)
     require(all(k in actual and actual[k][0] == v[0] for k, v in baseline.items()),
@@ -217,7 +223,9 @@ def deliver(cfg, result, data):
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
     stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
-    if feats:
+    if descriptions:
+        stem = "incremental-m1o-"
+    elif feats:
         stem = "incremental-m1n-"
     elif omissions:
         stem = "incremental-m1l-"
@@ -274,6 +282,9 @@ def deliver(cfg, result, data):
         if choices:
             write_lines(stage/"choices.jsonl", (proof for _, proof in choices.values()))
             meta.update(choice_entries=len(choices), choices_sha256=hashfile(stage/"choices.jsonl"))
+        if descriptions:
+            write_lines(stage/"descriptions.jsonl", (proof for _, proof in descriptions.values()))
+            meta.update(description_entries=len(descriptions), descriptions_sha256=hashfile(stage/"descriptions.jsonl"))
         if feats:
             write_lines(stage/"feats.jsonl", (proof for _, proof in feats.values()))
             meta.update(feat_entries=len(feats), feats_sha256=hashfile(stage/"feats.jsonl"))
@@ -289,6 +300,7 @@ def deliver(cfg, result, data):
         if dest.exists():
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
                     and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
+                    and (not descriptions or hashfile(dest/"descriptions.jsonl") == meta["descriptions_sha256"])
                     and (not feats or hashfile(dest/"feats.jsonl") == meta["feats_sha256"])
                     and (not omissions or hashfile(dest/"omissions.jsonl") == meta["omissions_sha256"])
                     and (not mixed or hashfile(dest/"mixed.jsonl") == meta["mixed_sha256"])
@@ -302,6 +314,8 @@ def deliver(cfg, result, data):
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
+    if descriptions:
+        meta["descriptions"] = str(dest/"descriptions.jsonl")
     if feats:
         meta["feats"] = str(dest/"feats.jsonl")
     if omissions:
