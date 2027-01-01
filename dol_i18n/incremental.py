@@ -109,7 +109,7 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
-    local = {}
+    local, prefixes = {}, {}
     if pins == PIN:
         profile = "fixed-intro"
         value, fallback = fixed(base, shadow, strict, before, after, chosen)
@@ -120,13 +120,16 @@ def deliver(cfg, result, data):
         state = read_json(Path(result["folder"])/"manifest.json")["state"]
         version = result["sources"]["old"]["version"]
         if version and game_dep(boot) == "=" + version:
-            local = additions(cfg, state, data, ledger, read_lines(Path(result["folder"])/"old.jsonl"),
+            additions_by_key = additions(cfg, state, data, ledger, read_lines(Path(result["folder"])/"old.jsonl"),
                               before, after, old, baseline)
             rows = value["typeB"][STORY]
-            rows.extend(item for item, _ in local.values())
+            rows.extend(item for item, _ in additions_by_key.values())
             rows.sort(key=lambda r: (r["pN"], r["fileName"], r["pos"]))
-            for k in local:
-                candidates[k] = {"flags": ["unchanged_widget"]}
+            for k, entry in additions_by_key.items():
+                is_prefix = "prefix_end" in entry[1]
+                bucket = prefixes if is_prefix else local
+                bucket[k] = entry
+                candidates[k] = {"flags": ["stable_prefix" if is_prefix else "unchanged_widget"]}
     actual = locate(value, after, legacy=False)
     require(all(k in actual and actual[k][0] == v[0] for k, v in baseline.items()),
             "STRICT_DRIFT", "兼容结果改变了严格版译文", 4)
@@ -136,7 +139,8 @@ def deliver(cfg, result, data):
     digest = sha(raw)
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
-    dest = strict_file.parent / (("incremental-m1-" if local else "incremental-v2-") + digest[:16])
+    stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
+    dest = strict_file.parent / (stem + digest[:16])
     name = "ModI18N-UNREVIEWED-compat.mod.zip"
     counts = Counter()
     with TemporaryDirectory(dir=str(strict_file.parent)) as tmp:
@@ -159,16 +163,22 @@ def deliver(cfg, result, data):
         if local:
             write_lines(stage/"widgets.jsonl", (proof for _, proof in local.values()))
             meta.update(widget_entries=len(local), widgets_sha256=hashfile(stage/"widgets.jsonl"))
+        if prefixes:
+            write_lines(stage/"prefixes.jsonl", (proof for _, proof in prefixes.values()))
+            meta.update(prefix_entries=len(prefixes), prefixes_sha256=hashfile(stage/"prefixes.jsonl"))
         write_json(stage/"summary.json", meta)
         require(snapshot(cfg)[0] == run and hashfile(strict_file) == build["artifacts"][0]["sha256"],
                 "INPUT_CHANGED", "输入或严格包已变化", 3)
         if dest.exists():
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
                     and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
-                    and (not local or hashfile(dest/"widgets.jsonl") == meta["widgets_sha256"]),
+                    and (not local or hashfile(dest/"widgets.jsonl") == meta["widgets_sha256"])
+                    and (not prefixes or hashfile(dest/"prefixes.jsonl") == meta["prefixes_sha256"]),
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
     if local:
         meta["widgets"] = str(dest/"widgets.jsonl")
+    if prefixes:
+        meta["prefixes"] = str(dest/"prefixes.jsonl")
     return dict(meta, package=str(dest/name), queue=str(dest/"remaining.csv"))

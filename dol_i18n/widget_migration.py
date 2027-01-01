@@ -6,6 +6,7 @@ import re
 from .branches import _widgets, _UNCERTAIN
 from .common import sha
 from .migration import ensure, linked
+from .prefix_migration import prefix_witness, renames, stable_prefix
 from .sources import Unit, _source_files, codepoint
 from .validation import EMBEDDED
 
@@ -13,7 +14,7 @@ _DEFINITION = re.compile(r"""<<\s*widget\s+["']?([a-zA-Z_]\w*)""")
 _CALL = re.compile(r"<<\s*([a-zA-Z_]\w*)\b")
 
 
-def widget_units(host, path, prefix, recorded, wanted):
+def bound_units(host, path, prefix, recorded, wanted):
     """Bind source tags as well as the compiled widget marker."""
     result = {}
     for file, lines, blocks, _ in _source_files(path, prefix, recorded):
@@ -22,8 +23,11 @@ def widget_units(host, path, prefix, recorded, wanted):
                 continue
             body = host.passages[name]
             text = "".join(lines[start:end])
-            if header == f":: {name} [widget]" and text.strip() == body.strip():
-                result[name] = Unit(file, kind, name, header, start+1, text, body, "trimmed", widget=True)
+            widget = name in host.widgets and header == f":: {name} [widget]"
+            plain = name in getattr(host, "untagged", ()) and header == f":: {name}"
+            if (widget or plain) and text.strip() == body.strip():
+                result[name] = Unit(file, kind, name, header, start+1, text, body, "trimmed",
+                                    widget=widget, untagged=plain)
     return result
 
 
@@ -89,6 +93,8 @@ def witness(scopes, before, after, prior, row, text):
             or [m[0] for m in EMBEDDED.finditer(original)] != [m[0] for m in EMBEDDED.finditer(text)]
             or any(key in original+text for key in ("cn_name", "pattern_options", "_text_output"))):
         return None
+    if after.untagged:
+        return prefix_witness(scopes, before, after, prior, row)
     old_pos = codepoint(before.extra, prior["pos"])
     new_pos = codepoint(after.extra, row["pos"])
     for name, previous, start, end, block in scopes:
@@ -101,9 +107,16 @@ def witness(scopes, before, after, prior, row, text):
 
 def additions(cfg, state, data, ledger, previous, before, after, old, baseline):
     scopes = boundaries(before, after)
+    plain = set(getattr(before, "untagged", ())) & set(getattr(after, "untagged", ()))
+    if plain:
+        aliases = renames(before, after)
+        for name in {r["name"] for r in data["rows"] if r["issues"] == ["context_changed"]} & plain:
+            scope = stable_prefix(before.passages[name], after.passages[name], aliases)
+            if scope:
+                scopes[name] = scope
     if not scopes:
         return {}
-    units = [widget_units(host, getattr(cfg, side), state["sources"][side]["prefix"],
+    units = [bound_units(host, getattr(cfg, side), state["sources"][side]["prefix"],
                           state["inputs"][side], scopes)
              for side, host in (("old", before), ("new", after))]
     refs = {ref["id"]:(ref, rec) for ref, rec in zip(data["refs"], ledger) if rec["status"] == "unresolved"}
@@ -130,7 +143,7 @@ def additions(cfg, state, data, ledger, previous, before, after, old, baseline):
             continue
         proof = witness(scopes[n], units[0][n], units[1][n], prior, row, ref["translation"])
         if proof:
-            ensure(k not in found, "non-unique widget destination")
+            ensure(k not in found, "non-unique local destination")
             found[k] = (dict(ref["raw"], pos=row["pos"]),
                         dict(proof, id=row["id"], ref=uid, name=n, pos=row["pos"]))
     return found
