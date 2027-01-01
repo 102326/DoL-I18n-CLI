@@ -75,3 +75,10 @@ python -B -X utf8 tools/audit_green.py work/next138/pair.json work/m2c/build.jso
 ~~~
 
 本机 work/m2c 下 build.json、final.json、afterA、carry.json、import.json、split.jsonl、screen.py、local.py、eval.py、out.json、blind.json、review-66.json。抽样清单摘要 53b424ea3e4d…，复算逐字节一致。AI 草稿批次 m2c-qwen35-9b-ai-draft，驱动 2f5da683688a…，输出 b3a3e8253127…，复核清单 c5e1313f2c9f…。本地资料不随源码提交。
+
+## 七、路线 A 收口决定
+
+产品基线固定为 `525fe9b`。保留食物英文分词检索恢复至 405/405、跨版复用 NON_TRANSLATABLE 决定、精确与模糊旧译参考、审核和试装流程。暂停扩张，不重写提取器，不扩大 9B 批次。出现新版本从零汉化需求时再评估。
+
+1. **4.48% 受翻译单元和筛查范围共同限制。** 3,562 / 79,458 是当时社区缺口中通过低风险筛查的位置占比。提取器按行取文案，显示文字常与执行宏共行。筛查又按整个 Passage 排除 Widget、带标签目标和部分作用域风险。撤回 190 条食物映射后，缺口为 79,648。离线试拆时，仅去掉标签门槛多出 770 条，改按局部范围筛查得到 9,541 条候选。反例是 Options Overlay 的多行 tooltip 属性，中间两行看似正文，整段回放才发现标签被改动。候选数不能折算为安全继承率，试拆未进入产品。
+2. **绝不让模型重吐已有合格旧译。** 已合格的中文直接保留。模糊匹配只作审核参考，动态逻辑由源文和校验器保护。将来若重新启动辅助翻译，只对确实缺译的部分起草，单列来源并复核，不能把模型输出算成人工批准。
