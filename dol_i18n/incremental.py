@@ -109,6 +109,7 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
+    links = {}
     local, prefixes, displays, actors, visible = {}, {}, {}, {}, {}
     if pins == PIN:
         profile = "fixed-intro"
@@ -128,6 +129,12 @@ def deliver(cfg, result, data):
             visible = recover(pins[:3], before, after, old, data, ledger,
                               baseline.keys() | additions_by_key.keys() | actors.keys() | chosen)
             rows = value["typeB"][STORY]
+            from .link_migration import recover as link_rows
+            links = link_rows(pins[:3], before, after, old, data, ledger,
+                              baseline.keys() | additions_by_key.keys() | actors.keys() | chosen | visible.keys())
+            for k, (item, _) in links.items():
+                rows.append(item)
+                candidates[k] = {"flags": ["fixed_link"]}
             for k, (item, _) in visible.items():
                 rows.append(item)
                 candidates[k] = {"flags": ["widget_display"]}
@@ -162,7 +169,9 @@ def deliver(cfg, result, data):
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
     stem = "incremental-m1b-" if prefixes else ("incremental-m1-" if local else "incremental-v2-")
-    if visible:
+    if links:
+        stem = "incremental-m1h-"
+    elif visible:
         stem = "incremental-m1f-"
     elif actors:
         stem = "incremental-m1e-"
@@ -203,12 +212,16 @@ def deliver(cfg, result, data):
         if visible:
             write_lines(stage/"visible.jsonl", (proof for _, proof in visible.values()))
             meta.update(visible_entries=len(visible), visible_sha256=hashfile(stage/"visible.jsonl"))
+        if links:
+            write_lines(stage/"links.jsonl", (proof for _, proof in links.values()))
+            meta.update(link_entries=len(links), links_sha256=hashfile(stage/"links.jsonl"))
         write_json(stage/"summary.json", meta)
         require(snapshot(cfg)[0] == run and hashfile(strict_file) == build["artifacts"][0]["sha256"],
                 "INPUT_CHANGED", "输入或严格包已变化", 3)
         if dest.exists():
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
                     and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
+                    and (not links or hashfile(dest/"links.jsonl") == meta["links_sha256"])
                     and (not local or hashfile(dest/"widgets.jsonl") == meta["widgets_sha256"])
                     and (not visible or hashfile(dest/"visible.jsonl") == meta["visible_sha256"])
                     and (not actors or hashfile(dest/"actors.jsonl") == meta["actors_sha256"])
@@ -217,6 +230,8 @@ def deliver(cfg, result, data):
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
+    if links:
+        meta["links"] = str(dest/"links.jsonl")
     if visible:
         meta["visible"] = str(dest/"visible.jsonl")
     if actors:
