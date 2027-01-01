@@ -491,3 +491,30 @@ python -B -X utf8 tools/audit_routes.py @inputs work/m1m work/m1m/bound.jsonl
 - 每包读回 882 个位置，目标中的中文描述由 0 到 823。对每件迁移项用游戏 clone 建副本，测试副本描述优先、删去副本描述后回查、故意失效的副本 index 及按 variable 和 modder 重新定位。逐项用真实 Wikifier 执行衣柜查表和 print 片段。再分别以校鞋、发夹、手套调用完整 wardrobeList，额外信息节点都使用查表描述，未采用副本覆盖。见 game/03-JavaScript/ingame.js 的 clothingData、clothesIndex 和 game/base-clothing/wardrobes.twee 的 wardrobeList。腿部 naked 索引 0、11 的反例在两包都查到 0。
 - A 组逐项通过，但仅屏蔽槽位描述后的 JSON 摘要不同。game/base-clothing/init.js 将同一对象推到 setup.clothes.all，序列化复制后两份不再共享。B 组逐一确认 823 个共享引用，并仅修改取证副本的 all 描述，分别精确复现 A 组两份摘要。两处一并屏蔽后的全表摘要均为 6a89eb4f2d3c76905c552181e08bc1ad78572569d9a99d92ce79993bca4ef5ae。内部标识与图案投影也一致。该差异来自观测方法，未改产品来消除。
 - 未发现新增位置或被测执行误判。B 组各有既有 4 次 ResizeObserver 提示。自有实例与 HTTP 已退出并清理纯缓存。未逐件走购入、穿脱、存读档或实测第三方服装，未验证全 UI 与人工译义。下一步可先对剩余脚本按显示字段和内部标识重新分组，优先寻找能用现有消费者验证的成对字段。
+
+## M1 第十六轮 · 食物名称和搜索行为
+
+**仅供未审核试验。完整英文名仍能命中，但英文单词搜索有明确损失。** 普通 build --incremental 在固定两版宿主和旧包上生成 food.jsonl，按 id、ref、位置、对象及字段摘要定位。remaining.csv 的 food_singular、food_plural 仍为 check_trial。不改正式审核、脚本搜索逻辑或已有游戏状态。
+
+### 从 204 条到 95 对
+
+- 两版 game/04-Variables/foodstuff.js 的 setup.foodstuff 从 165 个键增加到 170 个。旧 165 个对象在仅扣除开头的数字 index 行后与新版逐字相同。只在比较旧对象时做该处理，不向新游戏补字段，不忽略其他属性。按对象键、完整内容、字段、偏移和旧账本绑定，只接受简单字面量，要求单复数中文一致并成对提交。name、category、配方、价格和键保持原值。
+- 第十三轮只报 context_changed 的 102 个单数、102 个复数只构成 101 对。wild_carrot 的复数另报 possible_nontext，stuffing 的单数会额外写入 cn_name_cap。另有 wild_honeycomb、strange_flower、creme_brulee 三对随数量改变中文名称。以上留审。初版新增 98 对，与旧译和社区逐字一致，但存在搜索回归。
+- game/03-JavaScript/ingame.js 的 marketFilter 和 kitchenFilter 名称路径按空格或下划线切词，大小写敏感，任一词在 name、category、plural、singular 中命中即可。初版中 Chelsea buns、Swiss rolls、Belgian buns 失去完整复数查询。最终仅接纳完整英文单复数各至少有一个词仍能匹配 name 或 category 的成对记录。三对均撤回，无按键特判。204 条中保留 190 条、暂缓 14 条。范围外的 136 个单复数字段未动。
+
+| 试验 | 词典条目 | 社区共同位置 / 203,450 | 逐字同译 | 剩余位置 |
+|---|---:|---:|---:|---:|
+| 第十五轮基线 | 123,605 | 123,598（60.7510%） | 123,203 | 79,852 |
+| 初版 98 对 | 123,801 | 123,794（60.8474%） | 123,399 | 79,656 |
+| 最终 95 对 | 123,795 | 123,788（60.8444%） | 123,393 | 79,662 |
+
+最终新增 190 条都已移位，按 UTF-16 位置独立反向回放，只有目标字段变化。旧包和新版社区包逐项同译，既有译文无损失，严格包及之前的证明摘要未变。正式待审 193,695，试验复核 16,207。最终 ZIP SHA-256 为 3661cfaf263d65bbbaff13063bd5675b36b6a5aaf6798cae5bcde8355293a348。
+
+### 游戏证据与反例
+
+本机 work/m1p 下 full.json、guard.json、verify-guard.txt、beforeA、trialA、afterA、beforeC、summary-final.txt。0.5.12.13 用作旧源码、宿主和译包配对。真实 0.5.13.8 Thalia、Chrome 159、Loader 2.102.0、GE 9.0.0-rc.6。隔离欢迎和菜单后，在 Start 提供临时库存输入，调用真实宏。核对载体与唯一实载版本、24/25 顺序、Widgets Journal 正文和业务对象。实例与 HTTP 已退出，清理自有纯缓存。
+
+- 每组核对 170 个物品和 340 个字段。除目标字段外全表 JSON 投影相同，内部键、name、类别和配方原料摘要一致。base-system/overlays/journal.twee 的 journalInventory 在 0 时不展示，1、2、1000 时各展示 170 项。核对数量、tooltip 中完整数字及对应单复数。初版断言错写 1K，保留 trialA 失败。游戏 en-gb compact 为 1k，回读 170 条原始提示全部匹配。基线和最终包用正确格式通过。未逐个实点悬浮窗。
+- 对初版同一批 98 个键逐项调用 marketFilter 和 kitchenFilter（临时已提供原料、只按食谱名称搜索）。两路径结果一致，未改库存。完整英文 name 和单数 98 → 98 → 98，完整复数 98 → 95 → 98，中文 0 → 98 → 95。各次均要求命中目标键，不保证没有其他结果。
+- 另以原英文单复数拆出的非空词逐一调用市场过滤，按物品和词去重。beforeB 脚本误读缺省 initial，已留失败。修正仅测试输入后 beforeC 为 405/405，afterA 为 182/405。损失 223 个组合，涉及 95 个物品、53 种词。red roses 可通过 red 命中，roses 单搜丢失。厨房没有另跑拆词矩阵。日记名称通过不代表所有显示路径都已汉化，例如 base-system/tending.twee 的收获单数还会读 name。未跑自然采收、烹饪、交易或存读档。
+- 建议复用对象绑定、成组提交、冲突检查与回放。各业务如何读取、检索及使用字段必须单独评估。下轮先决定是否需要双语检索，并验证保留英文别名能否不污染显示、库存键和配方。未解决前不把这批标为正式通过。
