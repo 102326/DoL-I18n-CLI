@@ -31,11 +31,9 @@ def label(f, t):
     return a
 
 
-def calls(body):
-    """Index complete, unnested calls. Skip comments, scripts and quoted arguments."""
-    spans = {}
+def active_macros(body):
+    """Skip comments, scripts and quoted arguments in the pinned passages."""
     pos = 0
-    active = None
     while token := _OPAQUE.search(body, pos):
         if token[0] in _PAIRS:
             closer = _PAIRS[token[0]]
@@ -55,12 +53,21 @@ def calls(body):
             if end < 0:
                 break
             pos = end+len(closer)
-        elif name == ["link"]:
+        else:
+            yield m
+
+
+def calls(body):
+    """Index complete, unnested calls."""
+    spans = {}
+    active = None
+    for m in active_macros(body):
+        if m[1].strip().split()[:1] == ["link"]:
             if active is not None:
                 break
             active = m.start()
         elif m[0] == _END and active is not None:
-            spans[active] = pos
+            spans[active] = m.end()
             active = None
     return spans
 
