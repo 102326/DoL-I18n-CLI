@@ -471,6 +471,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
     old_person = reviewed and pronouns.person_host(map(vars, before.units))
     results = []
     independent = {}
+    scopes = {}
     for row in new.by_id.values():
         uid = row["id"]
         state, prior = pairs.get(uid, ("added", None))
@@ -529,7 +530,7 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                             and all(v["filename"] == "text.twee" for v in available))
             errors, proof = checks.inspect(row, variants[0], allow_pronouns=eligible)
             issues.extend(errors)
-        branch = None
+        branch = widget = None
         if (state == "same" and issues == ["context_changed"] and trusted_version and has_old
                 and row["kind"] == "passage" and row["origin"] == prior["origin"] == "primary"
                 and not proof and len(available) == 1):
@@ -543,6 +544,13 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                 if branch:
                     issues.remove("context_changed")
                     state = "independent_branch"
+                elif left.widget and right.widget and ref.get("old_host_pos", ref["pos"]) == row["pos"]:
+                    if target not in scopes:
+                        scopes[target] = branches.widget_scopes(left, right)
+                    widget = branches.widget_witness(scopes[target], left, right, prior, row, variants[0])
+                    if widget:
+                        issues.remove("context_changed")
+                        state = "unchanged_widget"
         if state == "same" and "context_changed" in issues:
             state = "context_changed"
         result = dict(row, state=state, issues=sorted(set(issues)),
@@ -553,6 +561,8 @@ def compare(before, after, refs, trusted_version=True, has_old=True):
                       decision="review" if issues else "auto")
         if proof:
             result["pronouns"] = proof
+        if widget:
+            result["widget_proof"] = widget
         if branch:
             result["branch_proof"] = branch
         results.append(result)

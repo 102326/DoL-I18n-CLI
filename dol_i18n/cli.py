@@ -115,6 +115,9 @@ def parser():
             sub.add_argument("--review", type=Path, help="显式导入审核表 CSV/JSONL")
         if name == "run":
             sub.add_argument("--build", action="store_true", help="静态流程后构建及校验")
+        if name == "build":
+            sub.add_argument("--incremental", action="store_true",
+                             help="完整双版本输入，生成严格试装包、未审兼容包及问题清单")
         if name in ("build", "run"):
             sub.add_argument("--trial", action="store_true", help="允许未完成的试验包，记录隔离项")
             sub.add_argument("--probe", action="store_true", help="额外生成可观测诊断副本")
@@ -182,6 +185,11 @@ def dispatch(args, event):
     if name == "run":
         require(args.build or not (args.trial or args.probe), "BUILD_FLAG", "--trial/--probe 需搭配 --build")
     is_build = name == "build" or (name == "run" and args.build)
+    incremental = getattr(args, "incremental", False)
+    if incremental:
+        require(not (args.probe or args.dry_run or cfg.sample) and cfg.old and cfg.old_host and cfg.new_host and cfg.mod,
+                "INCREMENTAL_INPUT", "增量双包需要两版完整源码、HTML 和旧包，不支持样本、--probe 或 --dry-run")
+        args.trial = True
     if name == "review":
         require(args.limit is None or (args.assist and args.assist != "qa" and args.limit > 0),
                 "ASSIST_INPUT", "--limit 需搭配非 qa 的 --assist，且大于零")
@@ -209,6 +217,10 @@ def dispatch(args, event):
     if is_build:
         event("build")
         result["build"] = build(cfg, args, result, data)
+        if incremental:
+            from .incremental import deliver
+            event("incremental")
+            result["incremental"] = deliver(cfg, result, data)
     elif validation:
         event("validate")
         if name == "review" and args.expand_labels:
@@ -309,6 +321,9 @@ def human(name, result):
     repeats = summary.get("exact_repeats")
     if repeats and repeats["entries"]:
         print(f"重复原文逐处核实  {repeats['groups']} 组  {repeats['entries']} 条（已计入自动继承）")
+    local = summary.get("changes", {}).get("unchanged_widget", 0)
+    if local:
+        print(f"未改动的独立 Widget 文案  {local} 条（已计入自动继承）")
     isolated = summary.get("changes", {}).get("independent_branch", 0)
     if isolated:
         print(f"仅互斥分支文案变化  {isolated} 条（已计入自动继承）")
@@ -431,6 +446,11 @@ def human(name, result):
         print("构建", b["profile"], dumps(b["stats"]))
         for r in b["artifacts"]:
             print("诊断包" if r["probe"] else "普通包", r["path"])
+    if "incremental" in result:
+        inc = result["incremental"]
+        print("严格试装包与兼容试验包二选一。仍待审核，不可发布。")
+        print("兼容试验包", inc["package"])
+        print("待处理清单", inc["queue"], dumps(inc["counts"]))
     if name == "prepare" and result.get("prepared"):
         prep = result["prepared"]
         print("项目配置", prep["config"])

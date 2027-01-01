@@ -1,0 +1,156 @@
+"""Build an unapproved companion without modifying the strict review ledger."""
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import zipfile
+
+from .common import (STORY, dumps, hashfile, read_json, read_lines, require,
+                     safe_cell, sha, write_csv, write_json)
+from .dictionary import inspect_mod
+from .guard_migration import actor_trace, guarded_payload
+from .intro_migration import INTRO, variants
+from .macros import MACRO
+from .migration import groups, locate, propose, render
+from .pack import copy_zip, make_boot, verify_shell
+from .pipeline import snapshot
+from .sources import compiled
+
+PIN = ("44618ba0eb1dbd2ad53d753c9f79538680f154c128dc1b925a5bbc28c2e81637",
+       "9ecc02d91e481054bed564a4fe1975dd5c2e38edc051e9fac350ae5bebe282a5",
+       "6abc7dfd1ae02610349f80a204c2c2f08d6e2de230f7ceec395dd90773501899",
+       "87ae27d3857c75e0f399e1eaeaa1bd9e48230c1dd5e003926b61fa8dddc4909a")
+
+
+def introductions(text):
+    # Literal markup inside a quoted macro argument isn't a direct invocation.
+    return sum(m[1] == "He" for m in MACRO.finditer(text))
+
+
+def fixed(base, shadow, strict, before, after, extra):
+    value, _, _ = guarded_payload(base, shadow, strict, before, after, mode="order")
+    kept, fallback = [], set()
+    for item in value["typeB"][STORY]:
+        f, t = item["f"], item["t"]
+        k = ("passage", item["pN"], item["pos"], f)
+        if k in extra and introductions(f) > introductions(t):
+            text, _, slices = variants(f, t)
+            if text is None:
+                continue
+            if any(part[1].startswith(INTRO) for part in slices):
+                fallback.add(k)
+            item = dict(item, t=text)
+        kept.append(item)
+    value["typeB"][STORY] = kept
+    require(sha(dumps(value)) == "db0349774f0072016e374c58f51c8a9fb2189e6870e1d4635b54f66a17faba5b",
+            "INCREMENTAL_DRIFT", "固定试验词典未能精确重放", 4)
+    return value, fallback
+
+
+def portable(strict, shadow, candidates, chosen):
+    # No partial replay of a changed target and no assumption that a new
+    # version shares the old widgets, JS providers or clothing field layout.
+    blocked = set()
+    for item in shadow["typeB"][STORY]:
+        f, t = item["f"], item["t"]
+        k = ("passage", item["pN"], item["pos"], f)
+        if k not in chosen:
+            continue
+        if (actor_trace(f) != actor_trace(t) or
+                any(word in f+t for word in ("cn_name", "pattern_options", "_text_output")) or
+                set(candidates[k]["flags"]) - {"macro", "delimiter", "call_sequence"}):
+            blocked.add(item["pN"])
+    rows = [r for r in shadow["typeB"][STORY] if r["pN"] not in blocked]
+    rows.extend(r for r in strict["typeB"][STORY] if r["pN"] in blocked)
+    rows.sort(key=lambda r: (r["pN"], r["fileName"], r["pos"]))
+    return {**strict, "typeB": {**strict["typeB"], STORY: rows}}, set()
+
+
+def queue(rows, actual, fallback, candidates, counts, refs, ledger):
+    for r in rows:
+        if r["decision"] != "review":
+            continue
+        k = r["kind"], r["name"], r["pos"], r["original"]
+        if k in actual:
+            task = "initial_en" if k in fallback else "check_trial"
+        elif k in candidates:
+            task = "held"
+        elif "possible_nontext" in r["issues"] or r["origin"] == "audit":
+            task = "check_scope"
+        elif r["candidates"]:
+            task = "review_old"
+        else:
+            task = "needs_text"
+        counts[task] += 1
+        yield [safe_cell(str(v)) for v in (
+            task, r["id"], r["path"], r["line"], r["name"], r["pos"], r["state"],
+            "|".join(r["issues"]), "|".join(candidates.get(k, {}).get("flags", [])),
+            r["original"], actual[k][0] if k in actual else "")]
+
+    for ref, record in zip(refs, ledger):
+        require(ref["id"] == record["id"], "QUEUE_DRIFT", "旧词条顺序不一致", 4)
+        if record["status"] == "unresolved" and not record["destination"]:
+            counts["legacy_unmapped"] += 1
+            yield [safe_cell(str(v)) for v in (
+                "legacy_unmapped", ref["id"], ref["path"] or ref["filename"], "", ref["name"],
+                ref["pos"], "", ref.get("reason", ""), "", ref["original"], "")]
+
+
+def deliver(cfg, result, data):
+    run, build = result["run"], result["build"]
+    strict_file = Path(build["artifacts"][0]["path"])
+    require(hashfile(strict_file) == build["artifacts"][0]["sha256"], "STRICT_CHANGED", "严格包已变化")
+    strict = inspect_mod(strict_file)[1]
+    boot, base = inspect_mod(cfg.mod)
+    before, after = compiled(cfg.old_host), compiled(cfg.new_host)
+    old = locate(base, before, legacy=True)
+    baseline = locate(strict, after, legacy=False)
+    ledger = list(read_lines(strict_file.parent/"ledger.jsonl"))
+    require(len(ledger) == len(data["refs"]), "QUEUE_DRIFT", "旧账本数量不一致", 4)
+    shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
+                                           base, before, after, old, baseline)
+    pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
+    if pins == PIN:
+        profile = "fixed-intro"
+        value, fallback = fixed(base, shadow, strict, before, after, chosen)
+    else:
+        profile = "portable"
+        value, fallback = portable(strict, shadow, candidates, chosen)
+    actual = locate(value, after, legacy=False)
+    require(all(k in actual and actual[k][0] == v[0] for k, v in baseline.items()),
+            "STRICT_DRIFT", "兼容结果改变了严格版译文", 4)
+    for target, entries in groups(actual).items():
+        render(after.lookup(*target)[0], entries)
+    raw = dumps(value).encode("utf8")
+    digest = sha(raw)
+    game = result["sources"]["new"]["version"]
+    version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
+    dest = strict_file.parent / ("incremental-v2-" + digest[:16])
+    name = "ModI18N-UNREVIEWED-compat.mod.zip"
+    counts = Counter()
+    with TemporaryDirectory(dir=str(strict_file.parent)) as tmp:
+        stage = Path(tmp)/"result"
+        stage.mkdir()
+        package = stage/name
+        copy_zip(cfg.mod, package, {"i18n.json": raw, "boot.json": dumps(make_boot(boot, game, version)).encode()})
+        verify_shell(cfg.mod, package)
+        with zipfile.ZipFile(package) as z:
+            require(z.read("i18n.json") == raw, "ROUND_TRIP", "兼容包词典回读不一致", 4)
+        write_csv(stage/"remaining.csv", ["task","id","path","line","name","pos","state",
+                  "issues","flags","original","trial_text"], queue(data["rows"], actual, fallback, candidates, counts, data["refs"], ledger))
+        require(sum(counts.values()) - counts["legacy_unmapped"] == build["stats"]["pending"] and
+                counts["check_trial"] + counts["initial_en"] == len(actual)-len(baseline),
+                "QUEUE_DRIFT", "兼容增量与待审清单不一致", 4)
+        meta = dict(run=run, policy=profile, approved=False, strict=hashfile(strict_file),
+                    baseline=len(baseline), entries=len(actual), added=len(actual)-len(baseline),
+                    dictionary_sha256=digest, sha256=hashfile(package), counts=dict(counts),
+                    queue_sha256=hashfile(stage/"remaining.csv"), unexplained=build["stats"]["unexplained"])
+        write_json(stage/"summary.json", meta)
+        require(snapshot(cfg)[0] == run and hashfile(strict_file) == build["artifacts"][0]["sha256"],
+                "INPUT_CHANGED", "输入或严格包已变化", 3)
+        if dest.exists():
+            require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
+                    and hashfile(dest/"remaining.csv") == meta["queue_sha256"],
+                    "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
+        else:
+            stage.rename(dest)
+    return dict(meta, package=str(dest/name), queue=str(dest/"remaining.csv"))

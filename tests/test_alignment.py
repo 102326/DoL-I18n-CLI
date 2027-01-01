@@ -127,6 +127,48 @@ class Alignment(unittest.TestCase):
         row = next((r for r in rows if r["original"] == text), None)
         return row, rows, refs
 
+    def test_local_widget_inheritance(self):
+        left = ('<<widget "menu">>\n<<if $open>>\nCheck the register.\n<</if>>\n<</widget>>\n'
+                '<<widget "other">>\nOld caption.\n<</widget>>')
+        right = left.replace("Old caption.", "New caption.")
+
+        def run(a=left, b=right, **options):
+            return self._branch(a, b, header=":: Desk [widget]", tags="widget", **options)[0]
+
+        row = run()
+        self.assertEqual(row["decision"], "auto")
+        self.assertEqual(row["widget_proof"]["widget"], "menu")
+        self.assertEqual(row["widget_proof"]["changed"], ["other"])
+        for edit in (right.replace("$open", "$closed"), right.replace("<<if", "<<person2>>\n<<if"),
+                     right.replace("<</if>>", "<</if>>\n<<set $open to false>>"),
+                     right.replace("other", "menu"), right.replace("New caption.", "<<menu>>"),
+                     right.replace("New caption.", "Check the register.")):
+            with self.subTest(edit=edit):
+                self.assertNotEqual(run(b=edit)["decision"], "auto")
+        for token in ("<<other>>", "<<timed 1s>>", '<<include "Test">>', "<!--"):
+            with self.subTest(token=token):
+                self.assertNotEqual(run(left.replace("<<if", token+"\n<<if"),
+                                        right.replace("<<if", token+"\n<<if"))["decision"], "auto")
+        for name, value in (("dynamic", "<<run eval(_text)>>"), ("nested", '<<widget "third">>'),
+                            ("delayed", "<<defer>>"), ("bad_close", "<</widget>>")):
+            with self.subTest(name=name):
+                self.assertNotEqual(run(b=right.replace("New caption.", value))["decision"], "auto")
+        for suffix in ('<<link [[Next|Road]]>><</link>>', '<<print _item.name or _item.id>>'):
+            other = left.replace("Old caption.", suffix)
+            self.assertEqual(run(other, other.replace("Road", "Trail") if "Road" in suffix
+                                 else right)["decision"], "auto")
+        for change in ("<<set $open to false>>", "<<person2>>", "<<print changeActor()>>"):
+            with self.subTest(change=change):
+                self.assertNotEqual(run(b=right.replace("New caption.", change))["decision"], "auto")
+        def with_helper(body):
+            return body.replace("<<if", "<<helper>>\n<<if") + (
+                '\n<<widget "helper">>\n<<other>>\n<</widget>>')
+        self.assertNotEqual(run(with_helper(left), with_helper(right))["decision"], "auto")
+        self.assertNotEqual(self._branch(left, right, header=":: Desk [widget]")[0]["decision"], "auto")
+        self.assertNotEqual(run(translated="查看 $register")["decision"], "auto")
+        for option in (dict(old_host=False), dict(new_host=False), dict(trusted=False)):
+            self.assertNotEqual(run(**option)["decision"], "auto")
+
     def test_exclusive_branch_relocates_by_utf16_and_round_trips(self):
         left = ('📚\n<<if $open>>\nQuiet morning.\n<<elseif $staff>>\n<<if $ready>>\n'
                 'Welcome.\nCheck the register.\nGoodbye.\n<</if>>\n<<else>>\nWait.\n<</if>>')

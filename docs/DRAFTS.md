@@ -138,3 +138,23 @@ Windows 隔离 Chrome，Gold Experience 8.1.2 绑定独立测试文档。进入�
 | 25 条试装的普通包 | `a07efef8cd9f` |
 
 无需真实游戏即可检查文件交接。运行 `python -m unittest discover -s tests -p test_assist.py`，其中包括回包乱序、同文多位置、换批、重复或缺失、越权字段、改写动态内容、部分退回和保留已审决定。
+
+## 可选的本地 llama.cpp 批处理
+
+源码仓库的 `tools/local_drafts.py` 可以直接使用现有的本机 llama-server，免装 Python 依赖。主 CLI 继续离线工作，不会自动启动模型。请用独立模型进程，只监听 127.0.0.1，指定绝对 GGUF 路径，保留默认模型名。需要支持 OpenAI JSON Schema 的版本。只把已导出的请求交给本机可信进程。模型会收到带编号的原文、类型和旧中文，检查点、服务日志和答复都按游戏资料留在本机。
+
+以下示例在仓库根目录运行。第一个终端启动服务，第二个终端用本批实际路径代替 requests.jsonl。
+
+```powershell
+llama-server.exe -m "$env:DOL_GGUF" --host 127.0.0.1 --port 19876 -c 8192 -np 1 --no-webui --no-slots
+```
+
+```powershell
+python tools/local_drafts.py requests.jsonl batch.sqlite replies.jsonl --port 19876 --model "$env:DOL_GGUF" --calls 2
+python tools/local_drafts.py requests.jsonl batch.sqlite replies.jsonl --port 19876 --model "$env:DOL_GGUF"
+```
+
+- `--calls` 限制本次调用数。一次只跑一个写入者。复用同一份原请求、模型文件、脚本和分组大小才能续接。换模型、调整脚本或 `--width` 时请换新检查点和答复路径。服务构建及启动参数需自行保持一致。
+- 默认四句一组。每条在整批内有唯一短编号。未知键、重复键或坏 JSON 整组拆分。缺项或编号出错只拆未通过项，直到单句，仍失败交空稿。模型主动留空也交空稿。连接异常停止，未提交的请求可重试。每组最多 2n−1 次模型调用，不含手动重启时未完成的请求。
+- `complete` 只表示全部键均有结果。最后按原键回收，已有不同答复文件不会覆盖。必须继续执行上面的 `--answers`。只生成候选，模型不能自行标省、代替人工核准或改变已审决定。检查有无对话截断、人物错位、英文残留、标点或分隔符遗失。
+- 本地试验用 GalTransl-v4-4B-2601（SHA-256 前缀 `875d5f1f4498`），48 句回归与 16 句新样本共 74 次请求，首轮 16 稿，拆分再得 16 稿，剩余 32 空稿。29 稿改变了旧中文，已发现漏句与无依据的人物称呼。暂不建议整库运行。LinguaGacha CLI 0.103.0 的两行 JSON 对照导出仅留 message，丢失自定义 key，请勿直接按位置回填。
