@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 import zipfile
 
 from .common import (STORY, dumps, hashfile, read_json, read_lines, require,
-                     safe_cell, sha, write_csv, write_json)
-from .dictionary import inspect_mod
+                     safe_cell, sha, write_csv, write_json, write_lines)
+from .dictionary import game_dep, inspect_mod
 from .guard_migration import actor_trace, guarded_payload
 from .intro_migration import INTRO, variants
 from .macros import MACRO
@@ -109,12 +109,24 @@ def deliver(cfg, result, data):
     shadow, candidates, chosen = propose(data["rows"], data["refs"], data["units"], ledger,
                                            base, before, after, old, baseline)
     pins = tuple(hashfile(p) for p in (cfg.old_host, cfg.new_host, cfg.mod)) + (sha(dumps(shadow)),)
+    local = {}
     if pins == PIN:
         profile = "fixed-intro"
         value, fallback = fixed(base, shadow, strict, before, after, chosen)
     else:
         profile = "portable"
         value, fallback = portable(strict, shadow, candidates, chosen)
+        from .widget_migration import additions
+        state = read_json(Path(result["folder"])/"manifest.json")["state"]
+        version = result["sources"]["old"]["version"]
+        if version and game_dep(boot) == "=" + version:
+            local = additions(cfg, state, data, ledger, read_lines(Path(result["folder"])/"old.jsonl"),
+                              before, after, old, baseline)
+            rows = value["typeB"][STORY]
+            rows.extend(item for item, _ in local.values())
+            rows.sort(key=lambda r: (r["pN"], r["fileName"], r["pos"]))
+            for k in local:
+                candidates[k] = {"flags": ["unchanged_widget"]}
     actual = locate(value, after, legacy=False)
     require(all(k in actual and actual[k][0] == v[0] for k, v in baseline.items()),
             "STRICT_DRIFT", "兼容结果改变了严格版译文", 4)
@@ -124,7 +136,7 @@ def deliver(cfg, result, data):
     digest = sha(raw)
     game = result["sources"]["new"]["version"]
     version = f"v{game}-UNREVIEWED-compat-{digest[:12]}"
-    dest = strict_file.parent / ("incremental-v2-" + digest[:16])
+    dest = strict_file.parent / (("incremental-m1-" if local else "incremental-v2-") + digest[:16])
     name = "ModI18N-UNREVIEWED-compat.mod.zip"
     counts = Counter()
     with TemporaryDirectory(dir=str(strict_file.parent)) as tmp:
@@ -144,13 +156,19 @@ def deliver(cfg, result, data):
                     baseline=len(baseline), entries=len(actual), added=len(actual)-len(baseline),
                     dictionary_sha256=digest, sha256=hashfile(package), counts=dict(counts),
                     queue_sha256=hashfile(stage/"remaining.csv"), unexplained=build["stats"]["unexplained"])
+        if local:
+            write_lines(stage/"widgets.jsonl", (proof for _, proof in local.values()))
+            meta.update(widget_entries=len(local), widgets_sha256=hashfile(stage/"widgets.jsonl"))
         write_json(stage/"summary.json", meta)
         require(snapshot(cfg)[0] == run and hashfile(strict_file) == build["artifacts"][0]["sha256"],
                 "INPUT_CHANGED", "输入或严格包已变化", 3)
         if dest.exists():
             require(read_json(dest/"summary.json") == meta and hashfile(dest/name) == meta["sha256"]
-                    and hashfile(dest/"remaining.csv") == meta["queue_sha256"],
+                    and hashfile(dest/"remaining.csv") == meta["queue_sha256"]
+                    and (not local or hashfile(dest/"widgets.jsonl") == meta["widgets_sha256"]),
                     "INCREMENTAL_CHANGED", "已有双包交付已变动，保留现场", 4)
         else:
             stage.rename(dest)
+    if local:
+        meta["widgets"] = str(dest/"widgets.jsonl")
     return dict(meta, package=str(dest/name), queue=str(dest/"remaining.csv"))

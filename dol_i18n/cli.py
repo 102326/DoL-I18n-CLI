@@ -451,6 +451,8 @@ def human(name, result):
         print("严格试装包与兼容试验包二选一。仍待审核，不可发布。")
         print("兼容试验包", inc["package"])
         print("待处理清单", inc["queue"], dumps(inc["counts"]))
+        if inc.get("widget_entries"):
+            print("未变 Widget 内试迁移", inc["widget_entries"], "条，依据见", inc["widgets"])
     if name == "prepare" and result.get("prepared"):
         prep = result["prepared"]
         print("项目配置", prep["config"])
