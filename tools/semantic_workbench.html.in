@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>译稿复核 · DoL 0.5.13.8</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#20323c;background:#f4f6f7;font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+header,footer,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{background:#142e36;color:white;padding:14px 22px}header b{font-size:18px}header small{color:#bed6db}
+small{color:#566e78;font-size:13px}button,input,select{font:inherit;color:inherit}
+button,select,input[type=search]{border:1px solid #c5d0d5;border-radius:7px;padding:7px 12px;background:white;color:#223e4b}
+button,select,label{cursor:pointer}button:hover:not(:disabled){border-color:#157768;background:#e9f5f2}
+button:disabled{opacity:.48;cursor:default}button.primary{background:#006757;color:white;border-color:#006757}
+button.primary:hover:not(:disabled){background:#005447}input[type=checkbox]{accent-color:#007462;width:17px;height:17px;vertical-align:middle}
+#progress{margin-left:auto}progress{accent-color:#44c2aa;height:9px;width:144px}
+body{display:grid;height:100dvh;grid-template-rows:auto 1fr auto}main{display:grid;grid-template-columns:minmax(290px,26%) 1fr;min-height:0}
+aside{background:white;border-right:1px solid #dce3e6;display:flex;flex-direction:column;min-height:0}
+.filters{padding:14px;border-bottom:1px solid #dce3e6}select{max-width:100%;flex:1;padding:6px}#query{width:100%;margin:10px 0}
+#list,#panel{overflow:auto;min-width:0}.item{display:flex;gap:4px;align-items:center;padding:6px 10px;border-bottom:1px solid #edf0f2}
+.item button{background:transparent;text-align:left;min-width:0;border:0;flex:1;padding:5px}
+.item span,.item small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item.active{background:#e2f3ef;box-shadow:inset 4px 0 #087560}
+#panel{padding:20px 24px}h2{font-size:19px;margin:0 0 12px}h3{font-size:15px;margin:18px 0 6px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px;align-items:start}
+.box,section{padding:14px;background:white;border:1px solid #dce4e7;border-radius:10px;margin-bottom:10px;min-width:0}
+.box.new{border-color:#97c6b8;background:#eef9f5}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0;font:15px/1.65 system-ui}
+section pre{font:13px/1.65 Consolas,monospace;color:#47606a}mark{background:#ffedb4;color:#253a40}
+.tag{border-radius:5px;padding:3px 7px;background:#dde9f0;color:#214b61}.warn{background:#fff0d3;color:#814900}
+#saveState{color:#036756}#saveState.error{color:#a52b20}footer{border-top:1px solid #ccd9dd;padding:12px 20px;background:white}
+#target{font-weight:600;margin-right:auto}#build{font-size:13px;margin-left:auto}#batch{font-size:12px}
+@media(max-width:900px){.columns{grid-template-columns:1fr}#panel{padding:12px}}
+@media(max-width:650px){main{grid-template-columns:1fr;grid-template-rows:35% 65%}header,footer{padding:8px;gap:5px}progress,header small{display:none}}
+</style>
+<header><b>DoL　译稿复核</b><small>0.5.13.8 · 人物模块 · 模拟审核</small>
+<span id="progress"></span><progress></progress>
+<button id="import">恢复备份</button><input id="backup" hidden type="file" accept=".json">
+<button id="export">导出进度</button></header>
+<main><aside><div class="filters">
+<div class="row"><select id="risk" aria-label="风险筛选"></select><select id="filter" aria-label="审核状态">
+<option value="all">全部状态</option><option value="pending">待审</option><option value="defer">暂缓</option><option value="approve_group">已确认</option></select></div>
+<input type="search" placeholder="查原文、译文、段落或路径" id="query" aria-label="检索">
+<div class="row"><label><input id="all" type="checkbox"> 选中筛选内正文</label><small id="found"></small></div>
+</div><div id="list"></div></aside>
+<div id="panel"></div></main>
+<footer><div style="width:100%" class="row"><span id="saveState" role="status"></span><small id="batch"></small><span id="build"></span></div>
+<span id="target"></span><button id="next">下一待审</button><button id="undo">撤销上一步</button><button id="reset">退回待审</button>
+<button id="defer">暂缓</button><button id="approve" class="primary">确认建议稿</button></footer>
+<script>
+"use strict";
+const {batch,cards}=/*DATA*/;
+const $=s=>document.querySelector(s);
+const labels={all:"全部风险",changed:"上下文变化",unknown:"条件待查",repeat:"多处同译",single:"普通单例",widget:"运行依赖"};
+const status={pending:"待审",approve_group:"已确认",defer:"暂缓"};
+const index=new Map(cards.map(c=>[c.key,c]));
+const key="dol-desk14-"+batch;
+function add(parent,type,text,cls){
+ const el=document.createElement(type);if(cls)el.className=cls;
+ if(text!==undefined)el.textContent=text;parent.append(el);return el;
+}
+for(const [id,text] of Object.entries(labels)){
+ const n=cards.filter(c=>id==="all"||c.tags.includes(id)).length;
+ add($("#risk"),"option",text+" "+n).value=id;
+}
+let events=[], state={}, stack=[], current=cards[0].key, raw=null, locked=false;
+const chosen=new Set();
+function replay(log){
+ if(log.mode!=="simulation"||log.batch!==batch||!Array.isArray(log.events))throw Error("批次不符");
+ let s={}, h=[];
+ for(const {keys,action} of log.events){
+  if(!Array.isArray(keys))throw Error("记录损坏");
+  if(action==="undo"&&!keys.length&&h.length){s=h.pop();continue}
+  if(!["approve_group","defer",""].includes(action)||!keys.length||new Set(keys).size!==keys.length||
+     keys.some(k=>!index.has(k))||(keys.includes("widgets")&&keys.length>1))throw Error("无效组或操作");
+  h.push({...s});for(const k of keys)s[k]=action;
+ }
+ return [s,h];
+}
+function message(text,failed=false){
+ $("#saveState").textContent=text;$("#saveState").className=failed?"error":"";
+}
+function snapshot(next){return {batch,mode:"simulation",events:next,current}}
+function save(next){
+ const log=snapshot(next), [s,h]=replay(log), text=JSON.stringify(log);
+ try{
+  if(localStorage.getItem(key)!==raw)throw Error("另一个页面已更新，请先导出本页再刷新");
+  localStorage.setItem(key,text);
+  if(localStorage.getItem(key)!==text)throw Error("保存回读失败");
+  raw=text;events=next;state=s;stack=h;
+  message("已自动保存 · 本浏览器　"+events.length+" 次操作");return true;
+ }catch(e){locked=true;message("本次操作未保存，已停止写入。"+e.message,true);return false}
+}
+function visible(){
+ const r=$("#risk").value, f=$("#filter").value, q=$("#query").value.trim().toLowerCase();
+ return cards.filter(c=>(r==="all"||c.tags.includes(r))&&(f==="all"||(state[c.key]||"pending")===f)
+  &&(!q||[c.source,c.old,c.draft,...(c.parts||[]).map(p=>p.name+" "+p.path)].join(" ").toLowerCase().includes(q)));
+}
+function targets(){return chosen.size?[...chosen]:current?[current]:[]}
+function controls(){
+ const keys=targets(), pos=keys.reduce((a,k)=>a+index.get(k).count,0);
+ const widget=keys.includes("widgets");
+ $("#target").textContent=(chosen.size?"批量 · ":"当前 · ")+keys.length+" 组 / "+pos+" 处";
+ $("#approve").textContent=widget?"确认固定依赖":chosen.size?"批量确认建议稿":"确认建议稿";
+ $("#approve").disabled=$("#defer").disabled=locked||!keys.length;
+ $("#reset").disabled=locked||!keys.some(k=>state[k]);
+ $("#next").disabled=!visible().some(c=>!state[c.key]&&c.key!==current)||chosen.size>0;
+ $("#undo").disabled=locked||!stack.length;
+ $("#import").disabled=locked||!!events.length;
+ const n=visible().filter(c=>c.key!=="widgets").length;
+ $("#all").checked=!!n&&n===chosen.size;$("#all").indeterminate=chosen.size>0&&chosen.size<n;
+ $("#all").disabled=!n;
+}
+function detail(c){
+ const p=$("#panel");p.replaceChildren();p.scrollTop=0;
+ if(!c){add(p,"h2","没有匹配的组");return}
+ add(p,"h2",c.key==="widgets"?"Widgets Text · 固定运行依赖":"第 "+(cards.indexOf(c)+1)+" 组　·　"+c.count+" 处　·　"+status[state[c.key]||"pending"]);
+ const badges=add(p,"div",undefined,"row");
+ for(const t of c.tags)add(badges,"span",labels[t],"tag"+(["changed","unknown"].includes(t)?" warn":""));
+ if(c.entries){
+  add(p,"p","独立确认本批固定依赖，不参与正文多选。以下为全部配套项，按 UTF-16 位置核对。");
+  for(const [pos,src,draft] of c.entries){
+   const box=add(p,"section");add(box,"small","位置 "+pos);add(box,"pre",src);add(box,"pre",draft);
+  }return;
+ }
+ const cols=add(p,"div",undefined,"columns"), left=add(cols,"div"), right=add(cols,"div");
+ for(const [title,value] of [["英文原文",c.source],["旧版中文",c.old],["建议稿 · 保留动态调用",c.draft]]){
+  const box=add(left,"div",undefined,title.startsWith("建议")?"box new":"box");
+  add(box,"small",title);add(box,"pre",value);
+ }
+ add(left,"small","同组共用一稿。任一处不合适，请整组暂缓。条件链仅供定位，不能证明人物归属。");
+ for(const a of c.parts){
+  const block=add(right,"section");add(block,"b",a.name+(a.widget?" / "+a.widget:""));
+  add(block,"div",a.path+" · 第 "+a.line+" 行 · UTF-16 "+a.pos);
+  if(a.changed)add(block,"strong","此位置上下文已变化","warn");
+  add(block,"pre",a.guards===null?"条件不明，须回查":a.guards.map(g=>g.join(" → ")).join(" / ")||"未检出局部分支");
+  const lines=add(block,"pre");lines.append(a.before.join("\n")+"\n");add(lines,"mark",c.source);lines.append("\n"+a.after.join("\n"));
+ }
+}
+function draw(){
+ const shown=visible(), list=$("#list"), top=list.scrollTop;list.replaceChildren();
+ if(!shown.some(c=>c.key===current))current=shown[0]?.key||null;
+ for(const c of shown){
+  const row=add(list,"div",undefined,"item"+(current===c.key?" active":""));
+  const box=add(row,"input");box.type="checkbox";box.disabled=c.key==="widgets";box.checked=chosen.has(c.key);
+  box.setAttribute("aria-label","选择组 "+c.key);
+  box.onchange=()=>{if(box.checked)chosen.add(c.key);else chosen.delete(c.key);controls()};
+  const btn=add(row,"button");add(btn,"small",status[state[c.key]||"pending"]+" · "+c.count+" 处 · "+c.tags.map(t=>labels[t]).join(" / "));
+  add(btn,"span",c.source);
+  btn.onclick=()=>{current=c.key;chosen.clear();draw()};
+ }
+ list.scrollTop=top;$("#found").textContent=shown.length+" 组";
+ const done=cards.filter(c=>state[c.key]==="approve_group").length;
+ const deferred=cards.filter(c=>state[c.key]==="defer").length;
+ $("progress").max=cards.length;$("progress").value=done;
+ $("#progress").textContent=done+" / "+cards.length+" 组确认";
+ $("#build").textContent=done===cards.length?"已齐，可导出并由 CLI 复核构建":"待审 "+(cards.length-done-deferred)+" · 暂缓 "+deferred+" · 未齐，不能构建";
+ detail(index.get(current));controls();
+}
+function act(action){
+ const keys=action==="undo"?[]:targets();
+ if(locked||(!keys.length&&action!=="undo"))return;
+ if(keys.length>1&&action==="approve_group"){
+  const risky=keys.filter(k=>index.get(k).tags.some(t=>t==="changed"||t==="unknown")).length;
+  if(!confirm("本次确认 "+keys.length+" 组，含 "+risky+" 组上下文变化或条件待查。请确认已逐处核对。"))return;
+ }
+ if(save([...events,{action,keys}]))chosen.clear();
+ draw();
+}
+$("#next").onclick=()=>{
+ const shown=visible(),i=shown.findIndex(c=>c.key===current);
+ current=[...shown.slice(i+1),...shown.slice(0,i)].find(c=>!state[c.key]).key;
+ draw();$(".item.active").scrollIntoView({block:"nearest"});
+};
+$("#approve").onclick=()=>act("approve_group");$("#reset").onclick=()=>act("");
+$("#defer").onclick=()=>act("defer");$("#undo").onclick=()=>act("undo");
+$("#all").onchange=()=>{chosen.clear();if($("#all").checked)for(const c of visible())if(c.key!=="widgets")chosen.add(c.key);draw()};
+for(const el of [$("#query"),$("#risk"),$("#filter")])el.oninput=()=>{chosen.clear();$("#list").scrollTop=0;draw()};
+$("#export").onclick=()=>{
+ const a=document.createElement("a");a.download="simulation-"+batch.slice(0,10)+".json";
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(snapshot(events))],{type:"application/json"}));a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+};
+$("#import").onclick=()=>$("#backup").click();
+$("#backup").onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+  const log=JSON.parse(await file.text());replay(log);
+  if(locked||events.length)throw Error("仅空白工作台可导入");
+  if(index.has(log.current))current=log.current;
+  save(log.events);chosen.clear();draw();
+ }catch(err){message("恢复失败 · "+err.message,true)}
+ finally{e.target.value=""}
+};
+$("#batch").textContent="批次 "+batch.slice(0,10)+" · 换浏览器前请导出";
+try{
+ raw=localStorage.getItem(key);
+ if(raw!==null){
+  const log=JSON.parse(raw);[state,stack]=replay(log);events=log.events;
+  if(index.has(log.current))current=log.current;
+  message("已恢复 "+events.length+" 次操作");
+ }else message("尚未操作");
+}catch(e){locked=true;message("无法恢复，已停止写入。"+e.message,true)}
+draw();$(".item.active")?.scrollIntoView({block:"nearest"});
+</script></html>

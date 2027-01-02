@@ -149,6 +149,11 @@ def main(folder, edits=None, mode=None):
         lines(folder/"positions.jsonl", rows)
         write_json(folder/"scope.json", reasons)
         return
+    build_module(folder, edits, mode, cfg, run, data)
+
+
+def build_module(folder, edits, mode, cfg, run, data):
+    rows = data["rows"]
     ensure(mode in ("simulation", "reviewed"), "choose simulation or reviewed")
     decisions = expand(run, rows, edits)
     directory = folder/mode/sha(dumps(decisions))[:16]
