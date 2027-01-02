@@ -50,7 +50,9 @@ textarea{display:block;resize:vertical;width:100%;font:inherit;color:inherit;pad
 "use strict";
 const {batch,cards}=/*DATA*/;
 const $=s=>document.querySelector(s);
-const labels={all:"全部风险",changed:"上下文变化",unknown:"条件待查",repeat:"多处同译",single:"普通单例",widget:"运行依赖"};
+const display=!!cards[0].fields;
+if(display)$("header small").textContent="0.5.13.8 · 显示字段 · 模拟审核";
+const labels={all:"全部风险",...(display?{story:"剧情",option:"选项",link:"链接",random:"随机文本",variable:"动态变量"}:{}),changed:"上下文变化",unknown:"条件待查",repeat:"多处同译",single:"普通单例",widget:"运行依赖"};
 const status={pending:"待审",approve_group:"已确认",defer:"暂缓"};
 const index=new Map(cards.map(c=>[c.key,c]));
 const key="dol-desk15-"+batch;
@@ -60,15 +62,22 @@ function add(parent,type,text,cls){
 }
 for(const [id,text] of Object.entries(labels)){
  const n=cards.filter(c=>id==="all"||c.tags.includes(id)).length;
- add($("#risk"),"option",text+" "+n).value=id;
+ if(n)add($("#risk"),"option",text+" "+n).value=id;
 }
 let events=[], state={}, stack=[], current=cards[0].key, raw=null, locked=false;
 const chosen=new Set();
+const gender=s=>/[他她它祂牠男女]/.test(s.replace(/(?<!尤)其他/g,""));
 function validEdit(c,value){
+ if(c.fields){
+  const fields=JSON.parse(value);
+  return fields.length===c.fields.length&&fields.every((s,i)=>
+   !/[^\u3400-\u9fff，。！？、：；“”‘’「」『』…—（）·～]/.test(s)&&/[\u3400-\u9fff]/.test(s)&&!gender(s)&&
+   (c.kind!=="random"||s===c.fields[i]||!c.fields.includes(s)));
+ }
  if(value===c.draft)return true;
  const shape=text=>text.replace(/[\u3400-\u9fff，。！？、：；“”‘’「」『』…—（）·～]+/g,m=>/[\u3400-\u9fff]/.test(m)?"\0":m);
  const tail=value.slice(c.prefix.length);
- return c.draft.length>c.prefix.length&&value.startsWith(c.prefix)&&!/[他她它祂牠男女\0]/.test(tail)&&
+ return c.draft.length>c.prefix.length&&value.startsWith(c.prefix)&&!gender(tail)&&!tail.includes("\0")&&
         shape(tail)===shape(c.draft.slice(c.prefix.length));
 }
 function positionState(c,p){
@@ -87,14 +96,20 @@ function groupState(c){
 function editor(c,p,block){
  const id="@"+p.uid, local=state[id];
  const title=add(block,"strong");
- const field=add(block,"textarea");
- field.rows=3;field.maxLength=4096-c.prefix.length;field.disabled=locked;
- field.setAttribute("aria-label","第 "+p.line+" 行中文显示正文");
- field.value=(local?.value||c.draft).slice(c.prefix.length);
+ const values=c.fields?(local?JSON.parse(local.value):c.fields):[(local?.value||c.draft).slice(c.prefix.length)];
+ const inputs=values.map((value,i)=>{
+  if(c.fields)add(block,"div",(c.kind==="random"?"分支 ":"字段 ")+(i+1)+"　"+c.english[i]);
+  const field=add(block,"textarea");field.rows=c.fields?2:3;field.disabled=locked;
+  field.maxLength=c.fields?160:4096-c.prefix.length;
+  field.setAttribute("aria-label","第 "+p.line+" 行中文显示正文 "+(i+1));
+  field.value=value;return field;
+ });
+ const valueOf=()=>c.fields?JSON.stringify(inputs.map(el=>el.value)):c.prefix+inputs[0].value;
+ const preview=c.fields?add(block,"pre",undefined,"projected"):null;
  const hint=add(block,"div");hint.setAttribute("role","status");
  const bar=add(block,"div",undefined,"row");
  function send(action){
-  const value=c.prefix+field.value;
+  const value=valueOf();
   const last=events.at(-1);
   const previous=action==="edit"&&last?.action==="edit"&&last.uid===p.uid?events.slice(0,-1):events;
   if(locked||!save([...previous,{action,keys:[c.key],uid:p.uid,value}]))return false;
@@ -106,14 +121,15 @@ function editor(c,p,block){
  }
  const ok=button("确认此处","confirm"),hold=button("仅此处暂缓","hold"),back=button("恢复跟组","inherit");
  function update(){
-  const value=c.prefix+field.value, valid=validEdit(c,value);
+  const value=valueOf(), valid=validEdit(c,value);
+  if(preview)preview.textContent=c.fixed.map((s,i)=>s+(inputs[i]?.value||"")).join("");
   title.textContent=(state[id]?"单独处理 · ":"跟随组 · ")+status[positionState(c,p)];
   ok.disabled=!valid||locked;back.disabled=!state[id]||locked;hold.disabled=locked;
   hint.className=valid?"":"warn";
-  hint.textContent=valid?"结构一致 · 仍需核对语义":/[他她它祂牠男女]/.test(field.value)?
-   "含指代或性别字（含“其他”等可能误报），请暂缓复核":"请保留行内宏、引号和每段中文，不可插入代码或换行";
+  hint.textContent=valid?"结构一致 · 仍需核对语义":inputs.some(el=>gender(el.value))?
+   "含固定指代或性别字，请暂缓复核":c.fields?"每格需有中文，不可插入代码、换行或直接互换随机分支":"请保留行内宏、引号和每段中文，不可插入代码或换行";
  }
- field.oninput=()=>{
+ for(const field of inputs)field.oninput=()=>{
   if(!send("edit")){field.disabled=true;update();return}
   update();summary();controls();
   $("#panel h2").textContent=heading(c);
@@ -137,6 +153,10 @@ function replay(log){
    const c=index.get(keys[0]);
    if(keys.length!==1||!c?.parts?.some(p=>p.uid===uid)||typeof value!=="string"||
      !value.startsWith(c.prefix)||value.length>4096||(action==="confirm"&&!validEdit(c,value)))throw Error("位置或结构不符");
+   if(c.fields){
+    const fields=JSON.parse(value);
+    if(!Array.isArray(fields)||fields.length!==c.fields.length||fields.some(v=>typeof v!=="string"||v.length>160))throw Error("字段不符");
+   }
    h.push({...s});
    if(action==="inherit")delete s["@"+uid];else s["@"+uid]={action,value};
    continue;
@@ -203,7 +223,7 @@ function detail(c){
   const box=add(left,"div",undefined,title.startsWith("建议")?"box new":"box");
   add(box,"small",title);add(box,"pre",value);
  }
- add(left,"small","右侧只编辑显示正文，开头人物逻辑固定。编辑立即独立待审，组操作保留例外。恢复跟组会丢弃单独修改，可撤销。条件链仅供定位，不能证明人物归属。");
+ add(left,"small","只编辑显示正文，执行结构固定。编辑立即独立待审，组操作保留例外。恢复跟组会丢弃单独修改，可撤销。条件链仅供定位，不能证明人物归属。");
  for(const a of c.parts){
   const block=add(right,"section");add(block,"b",a.name+(a.widget?" / "+a.widget:""));
   add(block,"div",a.path+" · 第 "+a.line+" 行 · UTF-16 "+a.pos);

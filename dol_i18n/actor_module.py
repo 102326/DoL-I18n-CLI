@@ -55,9 +55,15 @@ def display_tail(text):
     return text, ""
 
 
-def display_edit(draft, value):
+def fixed_gender(text):
     import re
     from .pronouns import _GENDER
+    # “尤其他” ends in the same two characters but still contains a pronoun.
+    return _GENDER.search(re.sub("(?<!尤)其他", "", text))
+
+
+def display_edit(draft, value):
+    import re
     if value == draft:
         return True
     prefix, tail = display_tail(draft)
@@ -69,7 +75,7 @@ def display_edit(draft, value):
         return re.sub(r"[\u3400-\u9fff，。！？、：；“”‘’「」『』…—（）·～]+",
                       lambda m: "\0" if re.search(r"[\u3400-\u9fff]", m[0]) else m[0], text)
     edited = value[len(prefix):]
-    return "\0" not in edited and not _GENDER.search(edited) and shape(tail) == shape(edited)
+    return "\0" not in edited and not fixed_gender(edited) and shape(tail) == shape(edited)
 
 
 def edited_bundle(entries, units, template):

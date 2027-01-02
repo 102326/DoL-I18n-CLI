@@ -1,6 +1,7 @@
 """Local actor-module review workbench. Only simulated decisions reach the ordinary builder."""
 from pathlib import Path
 import sys
+import json
 
 import semantic_actor_module as actor
 from semantic_desk import context
@@ -45,7 +46,7 @@ def catalog(run, data):
     return dict(batch=sha(dumps(["desk-15", run, cards])), cards=cards)
 
 
-def actions(payload, log):
+def actions(payload, log, *, project=None):
     require(isinstance(log, dict) and log.get("mode") == "simulation" and
             log.get("batch") == payload["batch"] and isinstance(log.get("events"), list),
             "BATCH", "非本批模拟记录")
@@ -64,7 +65,16 @@ def actions(payload, log):
             require(isinstance(uid, str) and uid in positions and keys == [positions[uid]["key"]]
                     and isinstance(value, str) and value.startswith(positions[uid]["prefix"])
                     and len(value) <= 4096, "POSITION", "位置与审核组不匹配")
-            if action == "confirm":
+            if "fields" in positions[uid]:
+                try:
+                    fields = json.loads(value)
+                except ValueError:
+                    raise Problem("FIELDS", "无效显示字段") from None
+                require(project and isinstance(fields, list) and len(fields) == len(positions[uid]["fields"])
+                        and all(isinstance(v, str) and len(v) <= 160 for v in fields), "FIELDS", "显示字段数不符")
+                if action == "confirm":
+                    project(positions[uid], fields)
+            elif action == "confirm":
                 require(display_edit(positions[uid]["draft"], value), "EDIT", "人物调用或显示结构变化")
             history.append(decisions.copy())
             if action == "inherit":
@@ -97,15 +107,19 @@ def split_decisions(run, rows, decisions):
     return sheet, overrides
 
 
+def render(out, payload):
+    template = Path(__file__).with_suffix(".html.in").read_text("utf8")
+    html = template.replace("/*DATA*/", dumps(payload).replace("<", "\\u003c"))
+    (out/"index.html").write_text(html, encoding="utf8")
+    print(payload["batch"], len(payload["cards"]))
+
+
 def main(out, log=None):
     out.mkdir(parents=True, exist_ok=False)
     cfg, run, data, _ = actor.prepare(out)
     payload = catalog(run, data)
     if log is None:
-        template = Path(__file__).with_suffix(".html.in").read_text("utf8")
-        html = template.replace("/*DATA*/", dumps(payload).replace("<", "\\u003c"))
-        (out/"index.html").write_text(html, encoding="utf8")
-        print(payload["batch"], len(payload["cards"]))
+        render(out, payload)
         return
     decisions = actions(payload, read_json(log))
     sheet = out/"simulation.csv"

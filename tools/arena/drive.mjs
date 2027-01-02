@@ -28,9 +28,23 @@ async function run(browser,ver,arm){
     files.set(name,content);
   }
   const list = [];
+  const desk = route==='desk' && JSON.parse(readFileSync(path.join(process.env.DISPLAY_BUILD,'receipt.json')));
+  if(desk){
+    assert.equal(desk.mode,'simulation');assert.equal(desk.scope,'display-only');
+    assert.equal(desk.report.profile,'merged');assert.equal(desk.entries.length,11);
+    assert.equal(spec.digest,'f6659c9a6f93c252199d7e5793808d780a96ca62cec506031baa87ff1f17b9ec');
+    assert.equal(hash(readFileSync(path.join(root,'index.html'))),'f2344e786bbf97bb2fa8210d4beebbb443cad1ca0e9bdcc1e07ad8c4ac789d3b');
+  }
   if(negative) list.push('prior');
-  if(route!=='base') list.push(route);
+  if(route!=='base'&&route!=='plain') list.push(route);
   const data = list.map(name=>{
+    if(desk){
+      const [a]=desk.report.artifacts;
+      const bytes=readFileSync(a.path);
+      assert.equal(hash(bytes),a.sha256);
+      installed.push({version:a.mod_version,name:'ModI18N',sha256:a.sha256,scripts:[]});
+      return bytes.toString('base64');
+    }
     const bytes=readFileSync(path.join(root,name+'.zip'));
     assert.equal(hash(bytes),spec.packages[name+'.zip']);
     installed.push({version:name==='typeb'?'v'+ver+'-arena':'1.0.0',name:({prior:'ArenaPrior',typeb:'ModI18N',hybrid:'ArenaDisplay'})[name],sha256:hash(bytes),scripts:[]});
@@ -84,6 +98,17 @@ async function run(browser,ver,arm){
     assert.equal(result.info.game,ver);
     phase='inspect';
     if(installed.length) result.ge=await ge.inspectLoadedMods(page,installed,{checkOrder:true});
+    if(desk||route==='plain'){
+      if(desk){
+        assert.equal(result.ge.order,'matched');
+        assert.equal(result.info.versions.at(-1)[1],installed[0].version);
+      }
+      const {displayProbe}=await import('./display.mjs');
+      await displayProbe(page,desk&&desk.entries,desk&&JSON.parse(readFileSync(path.join(desk.report.directory,'targets.json'))),result);
+      console.log(result.display);
+      assert.equal(result.errors.length+result.dialogs.length,0);
+      return;
+    }
     if(zipAudit){
       phase='after';
       await page.waitForTimeout(400);
@@ -121,7 +146,7 @@ const browser=await chromium.launch({channel:'chrome',headless:true});
 try {
   for(const task of runs){
     const [minor,arm]=task.split(':');
-    assert.match(task,/^(13|14):(base|typeb|hybrid)(-prior)?$/);
+    assert.match(task,/^(?:(13|14):(base|typeb|hybrid)(-prior)?|13:(desk|plain))$/);
     await run(browser,'0.5.'+minor+'.8',arm);
     if(process.exitCode)break;
   }
