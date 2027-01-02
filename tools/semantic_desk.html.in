@@ -1,0 +1,103 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>DoL · 代码审核试用</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f6;color:#132e38;font:15px/1.6 system-ui}
+header{background:#163542;color:white;padding:18px 4vw}h1{font-size:21px;margin:0}small{color:#536875}
+nav{position:sticky;top:0;background:white;padding:10px 4vw;border-bottom:1px solid #ccd7dc;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,select{font:inherit;border:1px solid #bfcdd2;background:white;color:#163542;padding:5px 11px;border-radius:6px;cursor:pointer}
+#confirm{background:#00695c;color:white}button:disabled{opacity:.45;cursor:default}
+main{max-width:1040px;margin:18px auto;padding:0 14px}
+article{background:white;border:1px solid #d6dfe1;border-radius:9px;padding:15px;margin:12px 0;overflow-wrap:anywhere}
+article:has(:checked){border-color:#008473;box-shadow:0 0 0 1px #008473}
+label{cursor:pointer;font-weight:600}input{width:18px;height:18px;vertical-align:middle;margin-right:9px}
+b{color:#00695c}strong{color:#90470a}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 Consolas,monospace;background:#f3f6f7;padding:9px;margin:6px 0}
+mark{background:#ffedb2;color:#142b39}summary{cursor:pointer;color:#00695c}section{margin-top:10px;border-top:1px solid #eee;padding-top:6px}
+#count{margin-left:auto}#hint{width:100%;color:#85430b}#hint:empty{display:none}
+</style>
+<header><h1>DoL · 非显示指令复核　/　0.5.13.8</h1>
+仅作模拟，导出前关闭会丢失进度。条件链只描述局部结构，函数效果需另查。整组有疑问请暂缓。</header>
+<nav><select id="mode" aria-label="上下文展示"><option value="inline">并排上下文</option><option value="base">仅组表</option></select>
+<button id="confirm">确认非译</button><button id="defer">暂缓</button><button id="clear">撤回所选</button>
+<button id="undo">撤销上一步</button><button id="save">导出试审记录</button>
+<span id="count" aria-live="polite"></span><div id="hint" role="status"></div></nav>
+<main></main>
+<script>
+"use strict";
+const {batch,cards}=/*DATA*/;
+const $=s=>document.querySelector(s);
+const reasons={same:"旧决定可复核",changed:"上下文变化",no_prior:"无旧决定",repeated:"重复位置"};
+const labels={NON_TRANSLATABLE:"已确认非译",DEFER:"已暂缓"};
+const events=[], historyStack=[], opened=new Set(), visits=[], items=[];
+let state={}, started=performance.now();
+const elapsed=()=>Math.round(performance.now()-started);
+function add(parent,tag,text=""){
+ const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;
+}
+function context(root,p,wide){
+ const box=add(root,"section");
+ add(box,"small","第 "+p.line+" 行 · "+(p.widget||"Passage"));
+ if(p.guards===null)add(box,"strong","　条件未确认");
+ else add(box,"div",p.guards.map(g=>g.join(" → ")).join(" / ")||"未检出外层分支");
+ const code=add(box,"pre");
+ p.text.forEach((s,i)=>{
+  const line=p.start+i;
+  if(wide||Math.abs(line-p.line)<=1)add(code,line===p.line?"mark":"span",line+"  "+s+"\n");
+ });
+}
+for(const [index,c] of cards.entries()){
+ const root=add($("main"),"article");root.dataset.size=c.parts.length;
+ const label=add(root,"label");
+ const check=add(label,"input");check.type="checkbox";check.onchange=update;
+ label.append(String(index+1).padStart(2,"0")+" · "+c.name+"　"+reasons[c.reason]+"　"+c.parts.length+" 处　");
+ const status=add(label,"b");
+ add(root,"pre",c.code);add(root,"small",c.file+" · "+c.parts.map(p=>p.line).join(", "));
+ const inline=add(root,"div");
+ const blocked=c.parts.some(p=>p.guards===null);
+ if(blocked)add(inline,"strong","整组须回查，暂不允许确认");
+ const compact=blocked&&c.parts.length>2;
+ if(compact)add(inline,"div","仅预览首处，展开下方源码核对全部 "+c.parts.length+" 处。");
+ (compact?c.parts.slice(0,1):c.parts).forEach(p=>context(inline,p,false));
+ const source=add(root,"details");
+ add(source,"summary","查看源码片段（每处最多上下 8 行）");
+ source.ontoggle=()=>{
+  if(!source.open)return;
+  opened.add(c.key);visits.push({key:c.key,mode:$("#mode").value,ms:elapsed()});
+  if(source.children.length===1)c.parts.forEach(p=>context(source,p,true));
+  update();
+ };
+ items.push({c,check,status,inline,source,blocked});
+}
+function update(){
+ const selected=items.filter(i=>i.check.checked);
+ const base=$("#mode").value==="base";
+ for(const {c,status,inline} of items){
+  status.textContent=labels[state[c.key]]||"待审";inline.hidden=base;
+ }
+ const unsure=selected.some(i=>i.blocked);
+ const unread=base&&selected.some(i=>!opened.has(i.c.key));
+ $("#hint").textContent=unread?"请先查看所选组的源码片段。":unsure?"包含条件未确认的组，请暂缓或取消勾选。":"";
+ $("#count").textContent="已选 "+selected.length+" 组 / "+selected.reduce((n,i)=>n+i.c.parts.length,0)+" 处 · 待审 "+cards.filter(c=>!state[c.key]).length;
+ $("#confirm").disabled=!selected.length||unsure||unread;
+ $("#defer").disabled=!selected.length;
+ $("#clear").disabled=!selected.length||selected.some(i=>!state[i.c.key]);
+ $("#undo").disabled=!historyStack.length;
+}
+function act(action){
+ const keys=items.filter(i=>i.check.checked).map(i=>i.c.key);
+ if(action==="undo")state=historyStack.pop();
+ else{historyStack.push({...state});for(const k of keys)state[k]=action;}
+ events.push({action,keys:action==="undo"?[]:keys,ms:elapsed(),mode:$("#mode").value});
+ items.forEach(i=>i.check.checked=false);update();
+}
+$("#mode").onchange=update;
+$("#confirm").onclick=()=>act("NON_TRANSLATABLE");$("#defer").onclick=()=>act("DEFER");
+$("#clear").onclick=()=>act("");$("#undo").onclick=()=>act("undo");
+$("#save").onclick=()=>{
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({batch,events,visits,elapsedMs:elapsed()})],{type:"application/json"}));
+ a.download="trial-"+batch.slice(0,8)+".json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+};
+update();
+</script></html>
