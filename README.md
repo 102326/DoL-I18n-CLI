@@ -1,5 +1,7 @@
 # DoL I18n CLI
 
+[V0.11 两版提取对照与审核分流](docs/SEMANTIC-V11.md) 记录新增草稿、漏项与代码分组边界。
+
 [V0.10 完整工程的模块预览与 Widget 复核](docs/SEMANTIC-V10.md) 仅用于隔离试装，模拟决定不会转为正式批准。
 
 [V0.5 增量审核工作流（研究入口）](docs/SEMANTIC-V05.md) 可用小表接续审核，查看语义目录差异并在构建后回读 TypeB 包。
