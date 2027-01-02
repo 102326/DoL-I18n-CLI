@@ -1,5 +1,23 @@
 # DoL I18n CLI
 
+## 唤醒速查 · 自用，暂停主动扩张
+
+仅在社区包缺失、明显滞后或有具体模块要自己维护时重启。暂不推进 V0.18、公开 1.0、AI 或新运行时。
+固定基线为 dev 的 `c672f51`（V0.17），0.5.12.13 旧包 → 0.5.13.8 Thalia / Loader 2.102.0，交付用 TypeB。
+先读 [V0.17 记录](docs/SEMANTIC-V17.md) 和本机 `work/V17-DECISION.md`。新任务按 [Windows 指南](docs/WINDOWS.md) 准备独立配置、两版源码和编译 HTML、旧包，核对摘要并指定新输出目录。
+
+在仓库根目录执行。下列路径为示例，第三步前先复制本批审核表并完成人工决定。
+
+```powershell
+.\dol-i18n.cmd doctor -c .\work\pair.json
+.\dol-i18n.cmd run -c .\work\pair.json
+.\dol-i18n.cmd build -c .\work\pair.json --review .\work\review.csv
+```
+
+工作台模拟决定不算正式批准。未决项先审，不用试验包代替普通包。换版本后独立核对实载、人物调用及检索。
+复现旧工作台前先按本机 `work/HISTORY-V17.md` 恢复 v10/cache。原件和归档不随 Git 分发。
+
+
 [V0.17 连续审核](docs/SEMANTIC-V17.md) 支持快捷键、自动前进和按位置计数。已查清 V0.16 两组共用的宿主资源缺失。
 
 [V0.16 五类显示字段工作台](docs/SEMANTIC-V16.md) 已验证 11 处普通构建与游戏读回，宿主无错误验收仍未通过。
