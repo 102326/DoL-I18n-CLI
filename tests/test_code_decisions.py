@@ -42,19 +42,28 @@ class CodeDecisions(unittest.TestCase):
     def test_cross_version_recheck(self):
         f = '<<case "ready">>'
         old = self.decide(f, "non_translatable")
-        new = self.decide(f, "defer", prefix="Moved\n")
+        new = self.decide(f, "defer")
+        for r in (old, new):
+            r.update(context="same", body_hash="same")
         new["id"] = "b"
         state = dict(sources=dict(new=dict(version="v1")))
         result = dict(run="two", sources=dict(new=dict(version="v2")))
 
-        def generate(rows):
+        def generate(rows, body=f):
             with patch("dol_i18n.history._previous", return_value=("one", state, [old], [], "digest")):
                 return suggest(SimpleNamespace(output=self.folder), result, rows, self.sheet, None,
-                               False, units=[dict(kind="passage", name="Here", body="Moved\n"+f)])
+                               False, units=[dict(kind="passage", name="Here", body=body)])
 
-        for rows in ([new, new], [dict(new, name="Other")], [dict(new, pos=0)],
+        for rows in ([new, new], [dict(new, name="Other")], [dict(new, pos=1)],
                      [dict(new, original='<<case "other">>')], [dict(new, refs=["r"])]):
             self.assertEqual(generate(rows)["code_count"], 0)
+        for changes in (dict(context="changed"), dict(body_hash="changed"), dict(context=None)):
+            blocked = generate([dict(new, **changes)])
+            self.assertEqual(blocked["code_excluded"], {"context_changed": 1})
+            self.assertEqual(blocked["code_count"], 0)
+        for prefix in ("Moved\n", "<<if $other>>\n", "<pre>\n"):
+            moved = dict(new, pos=len(prefix), context="changed", body_hash="changed")
+            self.assertEqual(generate([moved], prefix+f)["code_excluded"], {"context_changed": 1})
         result_path = Path(generate([new])["code_draft"])
         self.assertEqual(new["decision"], "review")
         entry, = read_lines(result_path)

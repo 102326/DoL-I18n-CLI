@@ -135,6 +135,10 @@ def suggest(cfg, result, current, path, workspace, dry_run, *, units):
             code_counts["ambiguous"] += 1
         elif matches[0]["decision"] != "review" or code_fingerprint(matches[0], checks) != fp:
             code_counts["blocked"] += 1
+        elif any(not old.get(field) or old[field] != matches[0].get(field)
+                 for field in ("context", "body_hash")) or old["pos"] != matches[0]["pos"]:
+            # Same operation can move into literal text or a different branch.
+            code_counts["context_changed"] += 1
         else:
             row = matches[0]
             inherited.append(dict(run=result["run"], id=row["id"], action="non_translatable",
