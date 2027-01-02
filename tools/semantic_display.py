@@ -56,8 +56,11 @@ def slots(kind, text):
 
 def project(c, fields):
     require(isinstance(fields, list) and len(fields) == len(c["fields"]) and
-            all(isinstance(s, str) and ZH.fullmatch(s) and re.search(r"[\u3400-\u9fff]", s)
-                and not fixed_gender(s) for s in fields),
+            any(re.search(r"[\u3400-\u9fff]", v) for v in c["fields"]) and
+            all(isinstance(s, str) and (
+                (s == old and c["kind"] == "variable" and s in ("", "。", "！", "？", "，"))
+                or (ZH.fullmatch(s) and re.search(r"[\u3400-\u9fff]", s) and not fixed_gender(s)))
+                for s, old in zip(fields, c["fields"])),
             "DISPLAY", "只接受中文显示正文，不能插入宏、变量或固定人物指代")
     if c["kind"] == "random":
         require(all(s == old or s not in c["fields"] for s, old in zip(fields, c["fields"])),
@@ -80,7 +83,31 @@ def card(kind, original, old):
     return c
 
 
-def prepare(out):
+def sample(root):
+    # Freeze strata before inspecting translations or applying slot validation.
+    pools = {k: [] for k in PICKS}
+    for r in read_lines(root/"rows.jsonl"):
+        if (r["kind"] != "passage" or r["host"] not in ("trimmed", "exact")
+                or len(r["refs"]) != 1 or len(r["candidates"]) != 1):
+            continue
+        text = r["original"]
+        if text.startswith("<<option "):
+            kind = "option"
+        elif text.startswith("<<link [["):
+            kind = "link"
+        elif text.startswith("<<print either("):
+            kind = "random"
+        elif re.fullmatch(r"[a-zA-Z .,!?]+", text) and re.search("[a-zA-Z]{3}", text):
+            kind = "story"
+        elif VARIABLE.search(text) and re.fullmatch(r"[a-zA-Z .,!?]+", VARIABLE.sub("", text)):
+            kind = "variable"
+        else:
+            continue
+        pools[kind].append(r["id"])
+    return {k: sorted(ids, key=lambda uid: sha("v17/"+uid))[:100] for k, ids in pools.items()}
+
+
+def prepare(out, series=False):
     path = Path("work/v10/project.json").resolve()
     cfg = Project(**_resolve(path, read_json(path)))
     root = cfg.output/"runs"/RUN[:20]
@@ -90,7 +117,8 @@ def prepare(out):
     require(all(state[k] == prior[k] for k in ("inputs", "sources", "names"))
             and [state["inputs"][k] for k in ("old_host", "new_host", "mod")] ==
             [PINS[V0], PINS[V1], PINS["old"]], "INPUT", "固定输入已变")
-    types = {i: k for k, ids in PICKS.items() for i in ids}
+    picks = sample(root) if series else PICKS
+    types = {i: k for k, ids in picks.items() for i in ids}
     rows = {r["id"]: r for r in read_lines(root/"rows.jsonl") if r["id"] in types}
     require(rows.keys() == types.keys(), "SCOPE", "模块缺少位置")
     ids = {i for r in rows.values() for i in r["refs"]}
@@ -98,21 +126,35 @@ def prepare(out):
     names = {r["name"] for r in rows.values()}
     units = [u for u in read_lines(root/"units.jsonl") if u["kind"] == "passage" and u["name"] in names]
     checks = PassageChecks.from_units(units)
-    groups = {}
+    groups, rejected = {}, {}
     for uid, kind in types.items():
         r = rows[uid]
         rid, = r["refs"]
         ref = refs[rid]
-        require(r["kind"] == "passage" and r["host"] in ("trimmed", "exact") and
-                not HARD.intersection(r["issues"]) and r["candidates"] == [ref["translation"]]
-                and ref["original"] == r["original"] and ref["new_id"] == uid and not ref["reason"],
-                "BINDING", "原位置或旧译不符")
-        r.update(decision="review", translation="")
-        c = card(kind, r["original"], ref["translation"])
-        require(not checks.explicit(r, c["draft"]), "CHECK", "建议稿结构不符", row=uid)
+        try:
+            require(r["kind"] == "passage" and r["host"] in ("trimmed", "exact") and
+                    not HARD.intersection(r["issues"]) and r["candidates"] == [ref["translation"]]
+                    and ref["original"] == r["original"] and ref.get("new_id") == uid and not ref["reason"],
+                    "BINDING", "原位置或旧译不符")
+            r.update(decision="review", translation="")
+            c = card(kind, r["original"], ref["translation"])
+            require(not checks.explicit(r, c["draft"]), "CHECK", "建议稿结构不符", row=uid)
+            require(all(len(f) <= 160 for f in c["fields"]) and len(dumps(c["fields"])) <= 4096,
+                    "LENGTH", "字段过长")
+        except Problem as exc:
+            if not series:
+                raise
+            rejected[uid] = exc.code
+            continue
         key = sha(dumps([kind, c["source"], c["old"]]))[:24]
         group = groups.setdefault(key, dict(c, key=key))
         group["parts"].append(desk.location(r, checks.bodies[r["name"]]))
+    if series:
+        write_json(out/"sample.json", dict(picks=picks, rejected=rejected))
+        rows = {k: v for k, v in rows.items() if k not in rejected}
+        refs = {r["refs"][0]: refs[r["refs"][0]] for r in rows.values()}
+        names = {r["name"] for r in rows.values()}
+        units = [u for u in units if u["name"] in names]
     cards = list(groups.values())
     for c in cards:
         c["count"] = len(c["parts"])
@@ -126,9 +168,9 @@ def prepare(out):
     return replace(cfg, output=out.resolve()/"output", mod_version="v"+V1+"-display-simulation-"+payload["batch"][:10]), run, data, payload
 
 
-def main(out, log=None):
+def main(out, log=None, *, series=False):
     out.mkdir(parents=True, exist_ok=False)
-    cfg, run, data, payload = prepare(out)
+    cfg, run, data, payload = prepare(out, series)
     if log is None:
         desk.render(out, payload)
         return
@@ -162,7 +204,8 @@ def main(out, log=None):
 
 if __name__ == "__main__":
     try:
-        main(*map(Path, sys.argv[1:]))
+        series = sys.argv[1:2] == ["--series"]
+        main(*map(Path, sys.argv[2 if series else 1:]), series=series)
     except Problem as error:
         print(error.code, str(error), error.details, file=sys.stderr)
         sys.exit(error.status)

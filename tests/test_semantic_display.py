@@ -30,6 +30,15 @@ class DisplayTest(unittest.TestCase):
             with self.assertRaises(Problem):
                 card(kind, source, bad)
 
+    def test_variable_edges(self):
+        c = card("variable", "The $food.", "点了$food。")
+        self.assertEqual(project(c, ["选择了", "。"]), "选择了$food。")
+        for a in [["", "。"], ["选择了", ""], ["选择了", "$bad"]]:
+            with self.assertRaises(Problem):
+                project(c, a)
+        with self.assertRaises(Problem):
+            card("variable", "The $food.", "$food。")
+
     def test_gender_and_drift(self):
         c = card("story", "Wait.", "等待。")
         prefix = "<<He>>"+HIDDEN["his"]

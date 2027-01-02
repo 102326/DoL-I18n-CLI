@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
-import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
+import {realpathSync,existsSync,readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {persist} from './persist.mjs';
@@ -61,6 +61,23 @@ async function run(browser,ver,arm){
   const result = {ver,arm,browser:browser.version(),errors:[],dialogs:[],installed};
   const start = performance.now();
   try {
+    if(process.env.ARENA_DISPLAY_TRACE==='1'){
+      result.trace=[];
+      page.on('console',m=>{if(m.text().startsWith('deskTrace ') && result.trace.length<100)
+        result.trace.push(JSON.parse(m.text().slice(10)))});
+      await page.addInitScript(()=>{
+        const log=(...detail)=>console.debug('deskTrace '+JSON.stringify([window.SugarCube?.State?.passage,...detail]));
+        const desc=x=>[x?.tagName,x?.id,x?.className?.toString().slice(0,60),x?.src?.slice(0,120)];
+        window.addEventListener('unhandledrejection',e=>log('reject',e.reason?.type,desc(e.reason?.target),e.reason?.stack?.slice(0,350)));
+        window.addEventListener('error',e=>{if(e.message)log('error',e.message,e.lineno,e.colno)},true);
+        window.ResizeObserver=class extends ResizeObserver{
+          constructor(fn){
+            const origin=new Error().stack.split('\n').slice(2,5);
+            super((items,o)=>{log('resize',origin,items.slice(0,3).map(i=>desc(i.target)));fn.call(o,items,o)});
+          }
+        };
+      });
+    }
     const zipAudit = process.env.ARENA_ZIP_TRACE === '1';
     let phase = 'startup';
     if(zipAudit){
@@ -73,11 +90,31 @@ async function run(browser,ver,arm){
       });
       await cdp.send('Runtime.enable');
     }
+    const assets=process.env.ARENA_DISPLAY_ASSETS || 'both';
+    const display=desk||route==='plain';
+    if(display){
+      assert.ok(['thin','css','png','both'].includes(assets));
+      result.resources={assets,served:{},missing:[]};
+    }
     await page.route('**/*',r=>{
       const url=new URL(r.request().url());
       if(url.origin!=='http://127.0.0.1')return r.abort();
       const name=url.pathname.slice(1);
       if(name==='modList.json')return r.fulfill({json:[]});
+      if(display && (assets==='css'||assets==='both') && name==='thalia-game-styles.css'){
+        const body=readFileSync(path.join(spec.directory,name));
+        result.resources.served[name]=hash(body);
+        return r.fulfill({body,contentType:'text/css'});
+      }
+      if(display && (assets==='png'||assets==='both') && /^img\/[a-z0-9_ /.-]+\.png$/i.test(name)){
+        const file=path.join(spec.directory,name);
+        if(existsSync(file)&&realpathSync(file).startsWith(realpathSync(spec.directory)+path.sep+'img'+path.sep)){
+          const body=readFileSync(file);
+          result.resources.served[name]=hash(body);
+          return r.fulfill({body,contentType:'image/png'});
+        }
+      }
+      if(display&&!files.has(name))result.resources.missing.push(name);
       return files.has(name)?r.fulfill({body:files.get(name),contentType:name.endsWith('.js')?'application/javascript':'text/html; charset=utf-8'}):r.fulfill({status:404});
     });
     page.on('console',m=>{if(/Passout Gwylan Hot Cold/.test(m.text()))(result.targetLogs??=[]).push([m.type(),m.text().slice(0,130)]);if(m.type()==='error'&&!m.text().includes('Failed to load resource'))(result.console??=[]).push(m.text().slice(0,160))});
@@ -105,6 +142,7 @@ async function run(browser,ver,arm){
       }
       const {displayProbe}=await import('./display.mjs');
       await displayProbe(page,desk&&desk.entries,desk&&JSON.parse(readFileSync(path.join(desk.report.directory,'targets.json'))),result);
+      if(assets==='both')assert.equal(result.resources.served['thalia-game-styles.css'],'2b5fb4475f5a7026e291e76b233ef03ae97213e9eacef274a1ef3f68570e636a');
       console.log(result.display);
       assert.equal(result.errors.length+result.dialogs.length,0);
       return;

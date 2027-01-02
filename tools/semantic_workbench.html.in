@@ -41,7 +41,9 @@ textarea{display:block;resize:vertical;width:100%;font:inherit;color:inherit;pad
 <option value="all">全部状态</option><option value="pending">待审</option><option value="defer">暂缓</option><option value="approve_group">已确认</option></select></div>
 <input type="search" placeholder="查原文、译文、段落或路径" id="query" aria-label="检索">
 <div class="row"><label><input id="all" type="checkbox"> 选中筛选内正文</label><small id="found"></small></div>
-</div><div id="list"></div></aside>
+</div><div style="padding:6px 14px"><label><input id="auto" type="checkbox"> 处理后跳到下一待审</label>
+<div><small>Alt + A 确认组 · D 暂缓 · J 下一组<br>输入或多选时停用快捷键</small></div><small id="work"></small></div>
+<div id="list"></div></aside>
 <div id="panel"></div></main>
 <footer><div style="width:100%" class="row"><span id="saveState" role="status"></span><small id="batch"></small><span id="build"></span></div>
 <span id="target"></span><button id="next">下一待审</button><button id="undo">撤销上一步</button><button id="reset">退回待审</button>
@@ -71,7 +73,7 @@ function validEdit(c,value){
  if(c.fields){
   const fields=JSON.parse(value);
   return fields.length===c.fields.length&&fields.every((s,i)=>
-   !/[^\u3400-\u9fff，。！？、：；“”‘’「」『』…—（）·～]/.test(s)&&/[\u3400-\u9fff]/.test(s)&&!gender(s)&&
+   (c.kind==="variable"&&s===c.fields[i]&&["","。","！","？","，"].includes(s))||!/[^\u3400-\u9fff，。！？、：；“”‘’「」『』…—（）·～]/.test(s)&&/[\u3400-\u9fff]/.test(s)&&!gender(s)&&
    (c.kind!=="random"||s===c.fields[i]||!c.fields.includes(s)));
  }
  if(value===c.draft)return true;
@@ -112,7 +114,7 @@ function editor(c,p,block){
   const value=valueOf();
   const last=events.at(-1);
   const previous=action==="edit"&&last?.action==="edit"&&last.uid===p.uid?events.slice(0,-1):events;
-  if(locked||!save([...previous,{action,keys:[c.key],uid:p.uid,value}]))return false;
+  if(locked||!save([...previous,{action,keys:[c.key],uid:p.uid,value}],action==="confirm"||action==="hold"))return false;
   chosen.clear();return true;
  }
  function button(label,action){
@@ -170,14 +172,26 @@ function replay(log){
 function message(text,failed=false){
  $("#saveState").textContent=text;$("#saveState").className=failed?"error":"";
 }
-function snapshot(next){return {batch,mode:"simulation",events:next,current}}
-function save(next){
- const log=snapshot(next), [s,h]=replay(log), text=JSON.stringify(log);
+function snapshot(next){return {batch,mode:"simulation",events:next,current,auto:$("#auto").checked}}
+function save(next,advance=false){
+ const log=snapshot(next), [s,h]=replay(log);
+ if(advance&&log.auto&&current){
+  const shown=visible(),i=shown.findIndex(c=>c.key===current);
+  const prior=state;state=s;
+  try{
+   if(i>=0&&groupState(index.get(current))!=="pending"){
+    const allowed=new Set(visible().map(c=>c.key));
+    const dest=[...shown.slice(i+1),...shown.slice(0,i)].find(c=>allowed.has(c.key)&&groupState(c)==="pending");
+    if(dest)log.current=dest.key;
+   }
+  }finally{state=prior}
+ }
+ const text=JSON.stringify(log);
  try{
   if(localStorage.getItem(key)!==raw)throw Error("另一个页面已更新，请先导出本页再刷新");
   localStorage.setItem(key,text);
   if(localStorage.getItem(key)!==text)throw Error("保存回读失败");
-  raw=text;events=next;state=s;stack=h;
+  current=log.current;raw=text;events=next;state=s;stack=h;
   message("已自动保存 · 本浏览器　"+events.length+" 次操作");return true;
  }catch(e){locked=true;message("本次操作未保存，已停止写入。"+e.message,true);return false}
 }
@@ -247,8 +261,16 @@ function draw(){
  }
  list.scrollTop=top;$("#found").textContent=shown.length+" 组";
  summary();detail(index.get(current));controls();
+ $("#panel").scrollTop=0;
+ $(".item.active")?.scrollIntoView({block:"nearest"});
 }
 function summary(){
+ const workload={pending:0,defer:0,approve_group:0};
+ for(const c of cards){
+  if(c.parts)for(const p of c.parts)workload[positionState(c,p)]++;
+  else workload[groupState(c)]+=c.count;
+ }
+ $("#work").textContent="全批剩余 "+(workload.pending+workload.defer)+" 处 · 待审 "+workload.pending+" · 暂缓 "+workload.defer+" · 已确认 "+workload.approve_group;
  const done=cards.filter(c=>groupState(c)==="approve_group").length;
  const deferred=cards.filter(c=>contains(c,"defer")).length;
  const pending=cards.filter(c=>contains(c,"pending")).length;
@@ -263,9 +285,16 @@ function act(action){
   const risky=keys.filter(k=>index.get(k).tags.some(t=>t==="changed"||t==="unknown")).length;
   if(!confirm("本次确认 "+keys.length+" 组，含 "+risky+" 组上下文变化或条件待查。请确认已逐处核对。"))return;
  }
- if(save([...events,{action,keys}]))chosen.clear();
+ if(save([...events,{action,keys}],!chosen.size&&["approve_group","defer"].includes(action)))chosen.clear();
  draw();
 }
+document.addEventListener("keydown",e=>{
+ if(!e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||e.isComposing||e.repeat||locked||chosen.size||
+    e.target.closest("input,textarea,select,[contenteditable]"))return;
+ const selector={KeyA:"#approve",KeyD:"#defer",KeyJ:"#next"}[e.code];
+ if(selector){e.preventDefault();$(selector).click()}
+});
+$("#auto").onchange=()=>save(events);
 $("#next").onclick=()=>{
  const shown=visible(),i=shown.findIndex(c=>c.key===current);
  current=[...shown.slice(i+1),...shown.slice(0,i)].find(c=>groupState(c)==="pending").key;
@@ -286,6 +315,7 @@ $("#backup").onchange=async e=>{
  try{
   const log=JSON.parse(await file.text());replay(log);
   if(locked||events.length)throw Error("仅空白工作台可导入");
+  $("#auto").checked=log.auto===true;
   if(index.has(log.current))current=log.current;
   save(log.events);chosen.clear();draw();
  }catch(err){message("恢复失败 · "+err.message,true)}
@@ -296,6 +326,7 @@ try{
  raw=localStorage.getItem(key);
  if(raw!==null){
   const log=JSON.parse(raw);[state,stack]=replay(log);events=log.events;
+  $("#auto").checked=log.auto===true;
   if(index.has(log.current))current=log.current;
   message("已恢复 "+events.length+" 次操作");
  }else message("尚未操作");
