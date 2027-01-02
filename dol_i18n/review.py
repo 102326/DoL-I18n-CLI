@@ -207,7 +207,7 @@ def finalize(run, rows, refs, path=None, *, units, history=False, actor_module=F
     if actor_module:
         from .actor_module import ActorChecks
         require(not history, "ACTOR_SCOPE", "独立人物模块不接受历史审批", 3)
-        checks = ActorChecks.bound(rows, units)
+        checks = ActorChecks.bound(rows, units, editable=actor_module == "edited")
     else:
         checks = PassageChecks.from_units(units)
     retired = apply(run, rows, refs, path, checks)

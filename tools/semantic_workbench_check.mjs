@@ -93,6 +93,66 @@ await open("clean",async p=>{
  report.final=await p.innerText("#progress");
  assert.match(report.final,/^165 /);
 });
+const changed="回去接着工作。";
+const selectGroup=async p=>{
+ await p.fill("#query","回去继续工作");
+ await p.locator(".item button").first().click();
+ assert.equal(await p.locator("textarea").count(),4);
+};
+await open("profile",async p=>{
+ await selectGroup(p);
+ const box=p.locator("section").nth(0), field=box.locator("textarea");
+ const confirm=box.getByText("确认此处",{exact:true});
+ assert.equal(await field.inputValue(),"回去继续工作。");
+ for(const bad of ["", "<<person>>继续。","她接着工作。","$name","重新。<br>","工作。\n继续。"]){
+  await field.fill(bad);assert(await confirm.isDisabled());
+ }
+ await field.fill(changed);assert(await confirm.isEnabled());
+ await confirm.click();
+ await p.locator("section").nth(1).getByText("仅此处暂缓").click();
+ await p.click("#approve");
+ assert.match(await p.innerText("#build"),/暂缓 1/);
+
+ await p.locator("textarea").first().fill("回去继续忙碌。");
+ assert.match(await p.innerText("#build"),/待审 1 · 暂缓 1/);
+ await p.selectOption("#filter","defer");
+ assert.equal(await p.locator(".item").count(),1);
+ await p.click("#undo");
+ await backup(p,"held-edit");
+});
+await open("profile",async p=>{
+ await selectGroup(p);
+ const sections=p.locator("section");
+ const values=await p.locator("textarea").evaluateAll(ns=>ns.map(n=>n.value));
+ assert.deepEqual(values,[changed,...Array(3).fill("回去继续工作。")]);
+ assert.match(await sections.nth(1).locator("strong").last().innerText(),/单独处理 · 暂缓/);
+ assert.match(await sections.nth(2).locator("strong").last().innerText(),/跟随组 · 已确认/);
+ await sections.first().getByText("恢复跟组").click();
+ assert.equal(await p.locator("textarea").first().inputValue(),"回去继续工作。");
+ await p.click("#undo");assert.equal(await p.locator("textarea").first().inputValue(),changed);
+ await sections.nth(1).getByText("恢复跟组").click();
+ assert.match(await p.innerText("#build"),/已齐/);
+ await backup(p,"edited");
+ await p.locator("textarea").first().fill("继续工作。");
+ assert.match(await p.innerText("#build"),/待审 1/);
+});
+await open("profile",async p=>{
+ await selectGroup(p);
+ assert.equal(await p.locator("textarea").first().inputValue(),"继续工作。");
+ assert.match(await p.innerText("#build"),/待审 1/);
+ await p.click("#undo");
+ assert.equal(await p.locator("textarea").first().inputValue(),changed);
+ report.edit=await p.innerText("#progress");
+ report.matrix=await p.evaluate(()=>cards.filter(c=>c.parts).map(c=>{
+  const tail=c.draft.slice(c.prefix.length);
+  return [c.key,[c.draft,c.prefix+"再"+tail,c.prefix+"<<person>>"+tail,
+    c.prefix+"她"+tail,c.prefix+tail.replace(/<<\w+>>/,""),c.draft.replace("<<silently>>","")].map(v=>validEdit(c,v))];
+ }));
+});
+for(const [key,observed] of report.matrix){
+ const card=data.cards.find(c=>c.key===key);
+ assert.deepEqual(observed,[true,true,false,false,!/<<\w+>>/.test(card.draft.slice(card.prefix.length)),false]);
+}
 assert.deepEqual(errors,[]);
-console.log(report);
+console.log({...report,matrix:report.matrix.length});
 writeFileSync(path.join(out,"metrics.json"),JSON.stringify(report));

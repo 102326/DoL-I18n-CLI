@@ -5,6 +5,7 @@ import sys
 import semantic_actor_module as actor
 from semantic_desk import context
 from dol_i18n.common import Problem, dumps, read_json, require, sha, write_csv, write_json
+from dol_i18n.actor_module import display_tail, display_edit
 from dol_i18n.sources import astrals, codepoint
 
 
@@ -13,7 +14,7 @@ def location(row, body):
     text = row["original"]
     require(body.startswith(text, at), "POSITION", "正文定位不符")
     widget, guards = context(body, row)
-    return dict(name=row["name"], path=row["path"], line=row["line"], pos=row["pos"],
+    return dict(uid=row["id"], name=row["name"], path=row["path"], line=row["line"], pos=row["pos"],
                 widget=widget, guards=guards, changed="context_changed" in row["issues"],
                 before=body[:at].rstrip(" \t").rstrip("\n").split("\n")[-2:],
                 after=body[at+len(text):].lstrip(" \t").lstrip("\n").split("\n")[:2])
@@ -38,10 +39,10 @@ def catalog(run, data):
                 tags.append("unknown")
             if len(parts) > 1:
                 tags.append("repeat")
-            card.update(tags=tags or ["single"], source=first["original"],
+            card.update(prefix=display_tail(first["actor_draft"])[0], tags=tags or ["single"], source=first["original"],
                         old=first["candidates"][0], draft=first["actor_draft"], parts=parts)
         cards.append(card)
-    return dict(batch=sha(dumps(["desk-14", run, cards])), cards=cards)
+    return dict(batch=sha(dumps(["desk-15", run, cards])), cards=cards)
 
 
 def actions(payload, log):
@@ -49,6 +50,7 @@ def actions(payload, log):
             log.get("batch") == payload["batch"] and isinstance(log.get("events"), list),
             "BATCH", "非本批模拟记录")
     valid = {c["key"] for c in payload["cards"]}
+    positions = {p["uid"]: c for c in payload["cards"] for p in c.get("parts", [])}
     decisions, history = {}, []
     for entry in log["events"]:
         require(isinstance(entry, dict), "ACTION", "无效操作")
@@ -57,12 +59,42 @@ def actions(payload, log):
             require(history and keys == [], "UNDO", "无操作可撤回")
             decisions = history.pop()
             continue
+        if action in ("edit", "confirm", "hold", "inherit"):
+            uid, value = entry.get("uid"), entry.get("value")
+            require(isinstance(uid, str) and uid in positions and keys == [positions[uid]["key"]]
+                    and isinstance(value, str) and value.startswith(positions[uid]["prefix"])
+                    and len(value) <= 4096, "POSITION", "位置与审核组不匹配")
+            if action == "confirm":
+                require(display_edit(positions[uid]["draft"], value), "EDIT", "人物调用或显示结构变化")
+            history.append(decisions.copy())
+            if action == "inherit":
+                decisions.pop("@"+uid, None)
+            else:
+                decisions["@"+uid] = dict(action=action, value=value)
+            continue
         require(action in ("approve_group", "defer", "") and isinstance(keys, list) and keys and
                 all(isinstance(k, str) and k in valid for k in keys) and len(keys) == len(set(keys))
                 and ("widgets" not in keys or len(keys) == 1), "ACTION", "组无效或混入运行依赖")
         history.append(decisions.copy())
         decisions.update(dict.fromkeys(keys, action))
     return decisions
+
+
+def split_decisions(run, rows, decisions):
+    """A group-only reader must not be able to approve an overridden member."""
+    sheet, overrides = [], {}
+    for rec, members in actor.desk(run, rows):
+        action = decisions.get(rec[1], "")
+        if any("@"+r["id"] in decisions for r in members):
+            for row in members:
+                key = "@"+row["id"]
+                if key in decisions:
+                    overrides[row["id"]] = decisions[key]
+                elif action == "approve_group":
+                    overrides[row["id"]] = dict(action="confirm", value=row["actor_draft"])
+            action = "defer"
+        sheet.append(rec[:-1]+[action])
+    return sheet, overrides
 
 
 def main(out, log=None):
@@ -77,9 +109,10 @@ def main(out, log=None):
         return
     decisions = actions(payload, read_json(log))
     sheet = out/"simulation.csv"
-    write_csv(sheet, actor.FIELDS, (rec[:-1]+[decisions.get(rec[1], "")]
-                                   for rec, _ in actor.desk(run, data["rows"])))
-    actor.build_module(out, sheet, "simulation", cfg, run, data)
+    grouped, exceptions = split_decisions(run, data["rows"], decisions)
+    write_csv(sheet, actor.FIELDS, grouped)
+    write_json(out/"exceptions.json", exceptions)
+    actor.build_module(out, sheet, "simulation", cfg, run, data, exceptions=exceptions)
 
 
 if __name__ == "__main__":

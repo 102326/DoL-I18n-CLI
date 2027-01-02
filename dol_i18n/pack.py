@@ -54,7 +54,7 @@ def compile_payload(base, rows, refs):
     return {**base, "typeB": {**base["typeB"], **groups}}
 
 
-def replay(payload, units=None):
+def replay(payload, units=None, *, actor_template=None):
     """Exact, fail-closed check. No fuzzy placement and no execution of user JavaScript."""
     tb = typeb(payload)
     addresses = defaultdict(list)
@@ -74,7 +74,13 @@ def replay(payload, units=None):
     lower = lower_names.Context(u for group in lookup.values() for u in group)
     # Recognize the fixed module only. Its presence never approves neighbouring text.
     from .actor_module import proven_subset, identity
-    actor_bundle = proven_subset(tb[STORY], (u for group in lookup.values() for u in group)) if units is not None else set()
+    bodies = (u for group in lookup.values() for u in group)
+    if actor_template is not None:
+        from .actor_module import edited_bundle
+        require(not tb[OUTPUT], "ACTOR_EDIT", "独立模块不能增加脚本", 4)
+        actor_bundle = edited_bundle(tb[STORY], bodies, actor_template)
+    else:
+        actor_bundle = proven_subset(tb[STORY], bodies) if units is not None else set()
     protected = {e[0] for e in actor_bundle} - {"Widgets Text"}
     roles = set()
     targets = {}
@@ -243,9 +249,9 @@ def verify_shell(base, candidate):
     return dict(checked=len(names-exception), diagnostic=diagnostic)
 
 
-def describe(candidate, base=None, units=None):
+def describe(candidate, base=None, units=None, *, actor_template=None):
     boot, payload = inspect_mod(candidate)
-    targets = replay(payload, units)
+    targets = replay(payload, units, actor_template=actor_template)
     with zipfile.ZipFile(candidate) as z:
         bad = z.testzip()
         require(bad is None, "ZIP_CRC", f"CRC 校验失败: {bad}", 4)
@@ -341,7 +347,10 @@ def build(cfg, args, result, data, *, actor_module=False, preview_module=None):
         rows, preview_ids = preview_rows(rows, entries, deferred=deferred)
         stats.update(preview_only=len(preview_ids), preview_sha256=digest)
     payload = compile_payload(base, rows, data["refs"])
-    exact = replay(payload, data["units"])
+    anchor = None
+    if actor_module == "edited":
+        anchor = [(r["name"], r["pos"], r["original"], r["actor_draft"]) for r in rows]
+    exact = replay(payload, data["units"], actor_template=anchor)
     raw = dumps(payload).encode("utf-8")
     fingerprint = sha(raw)
     game = result["sources"]["new"]["version"]
@@ -368,7 +377,7 @@ def build(cfg, args, result, data, *, actor_module=False, preview_module=None):
             changes[PROBE] = _probe_data(fingerprint)
         def package(tmp):
             copy_zip(cfg.mod, tmp, changes)
-            report, observed = describe(tmp, cfg.mod, data["units"])
+            report, observed = describe(tmp, cfg.mod, data["units"], actor_template=anchor)
             require(observed == exact and report["dictionary_sha256"] == fingerprint,
                     "ROUND_TRIP", "ZIP 往返后字典不一致", 4)
             report["path"] = str(output)

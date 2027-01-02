@@ -45,16 +45,63 @@ def prove(entries, units):
     return sha("".join(parts) + widget[cursor:]) == TEXT_SHA
 
 
+def display_tail(text):
+    """Freeze everything through the reviewed hidden call, including string literals."""
+    from .omission_migration import HIDDEN
+    for token in HIDDEN.values():
+        prefix, sep, tail = text.partition(token)
+        if sep:
+            return prefix+sep, tail
+    return text, ""
+
+
+def display_edit(draft, value):
+    import re
+    from .pronouns import _GENDER
+    if value == draft:
+        return True
+    prefix, tail = display_tail(draft)
+    if not tail or not value.startswith(prefix):
+        return False
+    # Each existing Han text span may change. Keep literal quotes and inline
+    # macros byte-for-byte and prevent adding a fixed gender to a dynamic slot.
+    def shape(text):
+        return re.sub(r"[\u3400-\u9fff，。！？、：；“”‘’「」『』…—（）·～]+",
+                      lambda m: "\0" if re.search(r"[\u3400-\u9fff]", m[0]) else m[0], text)
+    edited = value[len(prefix):]
+    return "\0" not in edited and not _GENDER.search(edited) and shape(tail) == shape(edited)
+
+
+def edited_bundle(entries, units, template):
+    """Recheck the frozen base, then the exact position set and each local delta."""
+    require(prove(template, units), "ACTOR_BASE", "原始人物模块证明不匹配", 4)
+    originals = {(n, pos, f): draft for n, pos, f, draft in template}
+    result = set()
+    for entry in entries:
+        n, pos, f, text = identity(entry)
+        draft = originals.pop((n, pos, f), None)
+        require(draft is not None and (text == draft or
+                (n != "Widgets Text" and display_edit(draft, text))),
+                "ACTOR_EDIT", "位置、动态逻辑或依赖发生变化", 4)
+        result.add(identity(entry))
+    require(not originals, "ACTOR_MISSING", "编辑模块缺少位置", 4)
+    return result
+
+
 class ActorChecks(PassageChecks):
     @classmethod
-    def bound(cls, rows, units):
+    def bound(cls, rows, units, *, editable=False):
         require(all(r["kind"] == "passage" and r["decision"] == "review" and not r["translation"]
                     for r in rows) and len({r["id"] for r in rows}) == len(rows)
                 and prove([[r["name"], r["pos"], r["original"], r["actor_draft"]] for r in rows], units),
                 "ACTOR_SCOPE", "独立人物模块的原文、位置、修复稿或 Widget 配套不完整", 3)
-        return cls({})
+        checks = cls({})
+        checks.editable = editable
+        return checks
 
     def explicit(self, row, value):
+        if self.editable and row["name"] != "Widgets Text" and display_edit(row["actor_draft"], value):
+            return []
         return [] if row["actor_draft"] == value else ["actor_binding"]
 
 

@@ -30,6 +30,7 @@ section pre{font:13px/1.65 Consolas,monospace;color:#47606a}mark{background:#ffe
 #target{font-weight:600;margin-right:auto}#build{font-size:13px;margin-left:auto}#batch{font-size:12px}
 @media(max-width:900px){.columns{grid-template-columns:1fr}#panel{padding:12px}}
 @media(max-width:650px){main{grid-template-columns:1fr;grid-template-rows:35% 65%}header,footer{padding:8px;gap:5px}progress,header small{display:none}}
+textarea{display:block;resize:vertical;width:100%;font:inherit;color:inherit;padding:9px;border:1px solid #789d98;border-radius:6px;margin:6px 0}section .row{margin-top:8px;gap:5px}section button{font-size:13px;padding:5px}
 </style>
 <header><b>DoL　译稿复核</b><small>0.5.13.8 · 人物模块 · 模拟审核</small>
 <span id="progress"></span><progress></progress>
@@ -52,7 +53,7 @@ const $=s=>document.querySelector(s);
 const labels={all:"全部风险",changed:"上下文变化",unknown:"条件待查",repeat:"多处同译",single:"普通单例",widget:"运行依赖"};
 const status={pending:"待审",approve_group:"已确认",defer:"暂缓"};
 const index=new Map(cards.map(c=>[c.key,c]));
-const key="dol-desk14-"+batch;
+const key="dol-desk15-"+batch;
 function add(parent,type,text,cls){
  const el=document.createElement(type);if(cls)el.className=cls;
  if(text!==undefined)el.textContent=text;parent.append(el);return el;
@@ -63,12 +64,83 @@ for(const [id,text] of Object.entries(labels)){
 }
 let events=[], state={}, stack=[], current=cards[0].key, raw=null, locked=false;
 const chosen=new Set();
+function validEdit(c,value){
+ if(value===c.draft)return true;
+ const shape=text=>text.replace(/[\u3400-\u9fff，。！？、：；“”‘’「」『』…—（）·～]+/g,m=>/[\u3400-\u9fff]/.test(m)?"\0":m);
+ const tail=value.slice(c.prefix.length);
+ return c.draft.length>c.prefix.length&&value.startsWith(c.prefix)&&!/[他她它祂牠男女\0]/.test(tail)&&
+        shape(tail)===shape(c.draft.slice(c.prefix.length));
+}
+function positionState(c,p){
+ const local=state["@"+p.uid];
+ return local?({confirm:"approve_group",hold:"defer",edit:"pending"})[local.action]:state[c.key]||"pending";
+}
+function contains(c,filter){
+ if(filter==="all")return true;
+ return c.parts?c.parts.some(p=>positionState(c,p)===filter):groupState(c)===filter;
+}
+function groupState(c){
+ if(!c?.parts)return state[c?.key]||"pending";
+ const flags=c.parts.map(p=>positionState(c,p));
+ return flags.includes("pending")?"pending":flags.includes("defer")?"defer":"approve_group";
+}
+function editor(c,p,block){
+ const id="@"+p.uid, local=state[id];
+ const title=add(block,"strong");
+ const field=add(block,"textarea");
+ field.rows=3;field.maxLength=4096-c.prefix.length;field.disabled=locked;
+ field.setAttribute("aria-label","第 "+p.line+" 行中文显示正文");
+ field.value=(local?.value||c.draft).slice(c.prefix.length);
+ const hint=add(block,"div");hint.setAttribute("role","status");
+ const bar=add(block,"div",undefined,"row");
+ function send(action){
+  const value=c.prefix+field.value;
+  const last=events.at(-1);
+  const previous=action==="edit"&&last?.action==="edit"&&last.uid===p.uid?events.slice(0,-1):events;
+  if(locked||!save([...previous,{action,keys:[c.key],uid:p.uid,value}]))return false;
+  chosen.clear();return true;
+ }
+ function button(label,action){
+  const b=add(bar,"button",label);b.disabled=locked;
+  b.onclick=()=>{if(send(action))draw()};return b;
+ }
+ const ok=button("确认此处","confirm"),hold=button("仅此处暂缓","hold"),back=button("恢复跟组","inherit");
+ function update(){
+  const value=c.prefix+field.value, valid=validEdit(c,value);
+  title.textContent=(state[id]?"单独处理 · ":"跟随组 · ")+status[positionState(c,p)];
+  ok.disabled=!valid||locked;back.disabled=!state[id]||locked;hold.disabled=locked;
+  hint.className=valid?"":"warn";
+  hint.textContent=valid?"结构一致 · 仍需核对语义":/[他她它祂牠男女]/.test(field.value)?
+   "含指代或性别字（含“其他”等可能误报），请暂缓复核":"请保留行内宏、引号和每段中文，不可插入代码或换行";
+ }
+ field.oninput=()=>{
+  if(!send("edit")){field.disabled=true;update();return}
+  update();summary();controls();
+  $("#panel h2").textContent=heading(c);
+  document.querySelectorAll(".item input").forEach(el=>el.checked=false);
+  const active=$(".item.active small");
+  if(active)active.textContent=caption(c);
+ };
+ update();
+}
+function caption(c){
+ const n=c.parts?.filter(p=>state["@"+p.uid]).length;
+ return status[groupState(c)]+" · "+c.count+" 处 · "+(n?n+" 处例外 · ":"")+c.tags.map(t=>labels[t]).join(" / ");
+}
 function replay(log){
  if(log.mode!=="simulation"||log.batch!==batch||!Array.isArray(log.events))throw Error("批次不符");
  let s={}, h=[];
- for(const {keys,action} of log.events){
+ for(const {keys,action,uid,value} of log.events){
   if(!Array.isArray(keys))throw Error("记录损坏");
   if(action==="undo"&&!keys.length&&h.length){s=h.pop();continue}
+  if(["edit","confirm","hold","inherit"].includes(action)){
+   const c=index.get(keys[0]);
+   if(keys.length!==1||!c?.parts?.some(p=>p.uid===uid)||typeof value!=="string"||
+     !value.startsWith(c.prefix)||value.length>4096||(action==="confirm"&&!validEdit(c,value)))throw Error("位置或结构不符");
+   h.push({...s});
+   if(action==="inherit")delete s["@"+uid];else s["@"+uid]={action,value};
+   continue;
+  }
   if(!["approve_group","defer",""].includes(action)||!keys.length||new Set(keys).size!==keys.length||
      keys.some(k=>!index.has(k))||(keys.includes("widgets")&&keys.length>1))throw Error("无效组或操作");
   h.push({...s});for(const k of keys)s[k]=action;
@@ -91,28 +163,33 @@ function save(next){
 }
 function visible(){
  const r=$("#risk").value, f=$("#filter").value, q=$("#query").value.trim().toLowerCase();
- return cards.filter(c=>(r==="all"||c.tags.includes(r))&&(f==="all"||(state[c.key]||"pending")===f)
+ return cards.filter(c=>(r==="all"||c.tags.includes(r))&&contains(c,f)
   &&(!q||[c.source,c.old,c.draft,...(c.parts||[]).map(p=>p.name+" "+p.path)].join(" ").toLowerCase().includes(q)));
 }
 function targets(){return chosen.size?[...chosen]:current?[current]:[]}
 function controls(){
- const keys=targets(), pos=keys.reduce((a,k)=>a+index.get(k).count,0);
+ const keys=targets(), pos=keys.reduce((a,k)=>a+(index.get(k).parts?.filter(p=>!state["@"+p.uid]).length??index.get(k).count),0);
  const widget=keys.includes("widgets");
- $("#target").textContent=(chosen.size?"批量 · ":"当前 · ")+keys.length+" 组 / "+pos+" 处";
+ $("#target").textContent=(chosen.size?"批量 · ":"当前 · ")+keys.length+" 组 / "+pos+" 处（例外保留）";
  $("#approve").textContent=widget?"确认固定依赖":chosen.size?"批量确认建议稿":"确认建议稿";
- $("#approve").disabled=$("#defer").disabled=locked||!keys.length;
- $("#reset").disabled=locked||!keys.some(k=>state[k]);
- $("#next").disabled=!visible().some(c=>!state[c.key]&&c.key!==current)||chosen.size>0;
+ $("#approve").disabled=$("#defer").disabled=locked||!pos;
+ $("#reset").disabled=locked||!pos||!keys.some(k=>state[k]);
+ $("#next").disabled=!visible().some(c=>groupState(c)==="pending"&&c.key!==current)||chosen.size>0;
  $("#undo").disabled=locked||!stack.length;
  $("#import").disabled=locked||!!events.length;
  const n=visible().filter(c=>c.key!=="widgets").length;
  $("#all").checked=!!n&&n===chosen.size;$("#all").indeterminate=chosen.size>0&&chosen.size<n;
  $("#all").disabled=!n;
 }
+function heading(c){
+ if(c.key==="widgets")return "Widgets Text · 固定运行依赖";
+ const count=f=>c.parts.filter(p=>positionState(c,p)===f).length;
+ return "第 "+(cards.indexOf(c)+1)+" 组 · "+c.count+" 处　确认 "+count("approve_group")+" / 待审 "+count("pending")+" / 暂缓 "+count("defer");
+}
 function detail(c){
  const p=$("#panel");p.replaceChildren();p.scrollTop=0;
  if(!c){add(p,"h2","没有匹配的组");return}
- add(p,"h2",c.key==="widgets"?"Widgets Text · 固定运行依赖":"第 "+(cards.indexOf(c)+1)+" 组　·　"+c.count+" 处　·　"+status[state[c.key]||"pending"]);
+ add(p,"h2",heading(c));
  const badges=add(p,"div",undefined,"row");
  for(const t of c.tags)add(badges,"span",labels[t],"tag"+(["changed","unknown"].includes(t)?" warn":""));
  if(c.entries){
@@ -126,13 +203,14 @@ function detail(c){
   const box=add(left,"div",undefined,title.startsWith("建议")?"box new":"box");
   add(box,"small",title);add(box,"pre",value);
  }
- add(left,"small","同组共用一稿。任一处不合适，请整组暂缓。条件链仅供定位，不能证明人物归属。");
+ add(left,"small","右侧只编辑显示正文，开头人物逻辑固定。编辑立即独立待审，组操作保留例外。恢复跟组会丢弃单独修改，可撤销。条件链仅供定位，不能证明人物归属。");
  for(const a of c.parts){
   const block=add(right,"section");add(block,"b",a.name+(a.widget?" / "+a.widget:""));
   add(block,"div",a.path+" · 第 "+a.line+" 行 · UTF-16 "+a.pos);
   if(a.changed)add(block,"strong","此位置上下文已变化","warn");
   add(block,"pre",a.guards===null?"条件不明，须回查":a.guards.map(g=>g.join(" → ")).join(" / ")||"未检出局部分支");
   const lines=add(block,"pre");lines.append(a.before.join("\n")+"\n");add(lines,"mark",c.source);lines.append("\n"+a.after.join("\n"));
+  editor(c,a,block);
  }
 }
 function draw(){
@@ -143,17 +221,20 @@ function draw(){
   const box=add(row,"input");box.type="checkbox";box.disabled=c.key==="widgets";box.checked=chosen.has(c.key);
   box.setAttribute("aria-label","选择组 "+c.key);
   box.onchange=()=>{if(box.checked)chosen.add(c.key);else chosen.delete(c.key);controls()};
-  const btn=add(row,"button");add(btn,"small",status[state[c.key]||"pending"]+" · "+c.count+" 处 · "+c.tags.map(t=>labels[t]).join(" / "));
+  const btn=add(row,"button");add(btn,"small",caption(c));
   add(btn,"span",c.source);
   btn.onclick=()=>{current=c.key;chosen.clear();draw()};
  }
  list.scrollTop=top;$("#found").textContent=shown.length+" 组";
- const done=cards.filter(c=>state[c.key]==="approve_group").length;
- const deferred=cards.filter(c=>state[c.key]==="defer").length;
+ summary();detail(index.get(current));controls();
+}
+function summary(){
+ const done=cards.filter(c=>groupState(c)==="approve_group").length;
+ const deferred=cards.filter(c=>contains(c,"defer")).length;
+ const pending=cards.filter(c=>contains(c,"pending")).length;
  $("progress").max=cards.length;$("progress").value=done;
  $("#progress").textContent=done+" / "+cards.length+" 组确认";
- $("#build").textContent=done===cards.length?"已齐，可导出并由 CLI 复核构建":"待审 "+(cards.length-done-deferred)+" · 暂缓 "+deferred+" · 未齐，不能构建";
- detail(index.get(current));controls();
+ $("#build").textContent=done===cards.length?"已齐，可导出并由 CLI 复核构建":"待审 "+pending+" · 暂缓 "+deferred+" · 未齐，不能构建";
 }
 function act(action){
  const keys=action==="undo"?[]:targets();
@@ -167,7 +248,7 @@ function act(action){
 }
 $("#next").onclick=()=>{
  const shown=visible(),i=shown.findIndex(c=>c.key===current);
- current=[...shown.slice(i+1),...shown.slice(0,i)].find(c=>!state[c.key]).key;
+ current=[...shown.slice(i+1),...shown.slice(0,i)].find(c=>groupState(c)==="pending").key;
  draw();$(".item.active").scrollIntoView({block:"nearest"});
 };
 $("#approve").onclick=()=>act("approve_group");$("#reset").onclick=()=>act("");

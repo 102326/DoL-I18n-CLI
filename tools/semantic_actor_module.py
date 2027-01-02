@@ -152,10 +152,16 @@ def main(folder, edits=None, mode=None):
     build_module(folder, edits, mode, cfg, run, data)
 
 
-def build_module(folder, edits, mode, cfg, run, data):
+def build_module(folder, edits, mode, cfg, run, data, *, exceptions=None):
     rows = data["rows"]
     ensure(mode in ("simulation", "reviewed"), "choose simulation or reviewed")
     decisions = expand(run, rows, edits)
+    if exceptions is not None:
+        ensure(mode == "simulation", "position overrides require simulation")
+        decisions = [d for d in decisions if d["id"] not in exceptions]
+        for uid, override in exceptions.items():
+            if override["action"] == "confirm":
+                decisions.append(dict(run=run, id=uid, action="approve", translation=override["value"]))
     directory = folder/mode/sha(dumps(decisions))[:16]
     directory.mkdir(parents=True, exist_ok=False)
     review = directory/"expanded.jsonl"
@@ -163,7 +169,7 @@ def build_module(folder, edits, mode, cfg, run, data):
     cfg = replace(cfg, output=directory.resolve()/"output", mod_version="v"+V1+"-actor-"+mode+"-"+run[:10])
     args = SimpleNamespace(review=review, trial=False, probe=False, dry_run=False)
     result = dict(run=run, sources={"new": {"version": V1}}, summary={})
-    report = pack.build(cfg, args, result, data, actor_module=True)
+    report = pack.build(cfg, args, result, data, actor_module="edited" if exceptions is not None else True)
     write_json(directory/"receipt.json", dict(mode=mode, scope="actor-only", run=run,
                                              sheet=hashfile(edits), report=report))
     print(dumps(report["stats"]), report["artifacts"][0]["sha256"])

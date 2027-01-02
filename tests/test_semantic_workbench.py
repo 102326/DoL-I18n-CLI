@@ -38,3 +38,40 @@ class Workbench(unittest.TestCase):
                     log((yes, ["13"])), log((yes, ["12", "12"]))]:
             with self.assertRaises(Problem):
                 actions(self.payload, bad)
+
+    def test_edits_and_exceptions(self):
+        from semantic_workbench import split_decisions
+        from dol_i18n.omission_migration import HIDDEN
+        from dol_i18n.actor_module import display_edit, display_tail
+
+        draft = "<<He>>"+HIDDEN["his"]+"先看。<<he>>回去。"
+        prefix, tail = display_tail(draft)
+        self.assertEqual(tail, "先看。<<he>>回去。")
+        edit = draft.replace("回去", "回去工作")
+        self.assertTrue(display_edit(draft, edit))
+        for bad in (draft.replace("<<his>>", "<<he>>"), draft.replace("他", "甲"),
+                    draft.replace("<<he>>", ""), prefix+"<<he>>回去。",
+                    draft+"她", draft+"$x", draft+"[[前往]]", draft+"\n", draft+"\0"):
+            self.assertFalse(display_edit(draft, bad))
+
+        row = dict(self.data["rows"][0], actor_draft=draft)
+        rows = [row, dict(row, id="two", pos=120)]
+        card = dict(key="12", prefix=prefix, draft=draft, parts=[dict(uid=r["id"]) for r in rows])
+        payload = dict(batch="test", cards=[card])
+        def trial(*steps):
+            return actions(payload, dict(mode="simulation", batch="test", events=list(steps)))
+        approve = dict(keys=["12"], action="approve_group")
+        override = dict(keys=["12"], uid="one", action="confirm", value=edit)
+        hold = dict(override, uid="two", action="hold", value=draft)
+        self.assertEqual(trial(override, hold, approve)["@two"]["action"], "hold")
+        log = trial(override, hold, approve, dict(hold, action="inherit"))
+        sheet, overrides = split_decisions("test", rows, log)
+        self.assertEqual(sheet[0][-1], "defer")
+        self.assertEqual(overrides["one"]["value"], edit)
+        self.assertEqual(overrides["two"]["value"], draft)
+        self.assertEqual(trial(override, dict(override, action="edit"))["@one"]["action"], "edit")
+        self.assertEqual(trial(override, dict(override, action="inherit"), dict(action="undo", keys=[])), trial(override))
+        for corrupt in [dict(override, keys=["other"]), dict(override, uid="x"),
+                        dict(override, value=draft+"<<run bad()>>")]:
+            with self.assertRaises(Problem):
+                trial(corrupt)
