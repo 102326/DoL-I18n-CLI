@@ -5,7 +5,7 @@ from .macros import MACRO
 
 _START = re.compile(r"<!--|/\*|/%|<<")
 _END = {"<!--": "-->", "/*": "*/", "/%": "%/"}
-_HEADER = re.compile(r"""widget\s+(["'])([a-zA-Z_]\w*)\1(?:\s+container)?\s*""")
+_HEADER = re.compile(r"""widget\s+(["'])([a-zA-Z_]\w*(?:-\w+)*)\1(?:\s+container)?\s*""")
 _UNKNOWN = re.compile(r'\s*(?:/?widget\b|endwidget\b|script\b|nowiki\b|html\b)', re.I)
 
 

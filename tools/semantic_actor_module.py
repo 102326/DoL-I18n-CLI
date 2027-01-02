@@ -46,7 +46,7 @@ def compare(r, ref, draft, left, right):
     return "eligible"
 
 
-def prepare(folder):
+def prepare(folder, *, extended=False):
     path = Path("work/next138/pair.json").resolve()
     cfg = Project(**_resolve(path, read_json(path)))
     root = cfg.output/"runs"/RUN[:20]
@@ -68,7 +68,7 @@ def prepare(folder):
     before, after = compiled(cfg.old_host), compiled(cfg.new_host)
     raw = locate(inspect_mod(cfg.mod)[1], before, legacy=True)
     prior_table = locate(inspect_mod(pkg)[1], after, legacy=False)
-    left, right = inventory(before)[1], inventory(after)[1]
+    left, right = inventory(before, extended=extended)[1], inventory(after, extended=extended)[1]
     admitted = set(read_json(guard)["ids"])
     reasons, selected, ledger = {}, [], []
     for uid, r in rows.items():
@@ -82,7 +82,10 @@ def prepare(folder):
         draft = notes[uid]["draft"]
         why = compare(r, ref, draft, Scope(before, n, left), Scope(after, n, right))
         reasons[uid] = why
-        ensure((why == "eligible") == (uid in admitted), "V0.8 scope drift")
+        if extended and uid not in admitted and why == "eligible":
+            reasons[uid] = "new_scope_review"
+        else:
+            ensure((why == "eligible") == (uid in admitted), "V0.8 scope drift")
         if uid in admitted:
             ensure(prior_table["passage", n, p, f][0] == draft, "trial drift")
             selected.append(dict(r, actor_draft=draft, pair=str(notes[uid]["pair"])))
@@ -161,8 +164,57 @@ def main(folder, edits=None, mode=None):
     print(dumps(report["stats"]), report["artifacts"][0]["sha256"])
 
 
+def audit(folder):
+    """Measure the larger syntax index without enrolling any new positions."""
+    cfg, run, _, reasons = prepare(folder, extended=True)
+    counts = {}
+    discovered = {}
+    for version, host_path in ((V0, cfg.old_host), (V1, cfg.new_host)):
+        host = compiled(host_path)
+        old = inventory(host)[1]
+        new = inventory(host, extended=True)[1]
+        ensure(all(new.get(n) == block for n, block in old.items()), "old widget moved")
+        diff = new.keys() - old.keys()
+        discovered[version] = diff
+        counts[version] = dict(total=len(host.widgets), previous=len(old), indexed=len(new),
+                               gained_blocks=sum(len(new[n][0]) for n in diff))
+    original = Path("work/v09/scope.json")
+    ensure(hashfile(original) == "f91e9bd4fc973f0cf0ba729fbf8eb64b72a4e3f91adb0b9d640bceb50d5038de",
+           "V0.9 baseline drift")
+    baseline = read_json(original)
+    ensure(set(baseline) == set(reasons), "scope population")
+    cross = Counter((baseline[k], v) for k, v in reasons.items())
+    stats = dict(run=run, inventory=counts,
+                 transitions={a+" -> "+b: n for (a, b), n in sorted(cross.items())})
+    records = []
+    proposals = []
+    notes = {x["id"]: x for x in read_lines(Path("work/risk-v07-2/risk.jsonl"))
+             if reasons.get(x["id"]) == "new_scope_review"}
+    root = Path("work/next138")
+    frozen = root/read_json(root/"pair.json")["output"]/"runs"/RUN[:20]
+    for row in read_lines(frozen/"rows.jsonl"):
+        uid = row["id"]
+        if row["kind"] == "passage" and row["name"] in discovered[V1]:
+            counts[V1]["positions"] = counts[V1].get("positions", 0) + 1
+        if uid in notes:
+            proposals.append([safe_cell(str(s)) for s in (
+                uid, notes[uid]["pair"], row["name"], row["line"], row["before_context"],
+                row["original"], row["candidates"][0], notes[uid]["draft"], row["after_context"])])
+        if uid in reasons:
+            records.append(dict(id=uid, name=row["name"], line=row["line"], previous=baseline[uid],
+                                current=reasons[uid]))
+    folder.mkdir(parents=True, exist_ok=False)
+    ensure(len(proposals) == len(notes), "new proposal drift")
+    write_csv(folder/"new-review.csv",
+              ["id", "pair", "name", "line", "before", "original", "old", "draft", "after"], proposals)
+    write_json(folder/"summary.json", stats)
+    lines(folder/"scope.jsonl", records)
+    print(dumps(stats))
+
 if __name__ == "__main__":
-    if len(sys.argv) == 2:
+    if len(sys.argv) == 3 and sys.argv[1] == "--audit-scope":
+        audit(Path(sys.argv[2]))
+    elif len(sys.argv) == 2:
         main(Path(sys.argv[1]))
     elif len(sys.argv) == 4:
         main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

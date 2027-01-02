@@ -16,17 +16,22 @@ from .widget_index import definitions
 _LITERAL = re.compile(r'<<set _text_output to "([^"]+)">>')
 _RAW = re.compile(r"""<<\s*(?:link|button|type|done|event|html|nowiki|capture|script|defer|textbox|addinlineevent)\b|"""
                   r'<script|<style|<textarea|<pre\b|<code\b|\[\[|"{3}|\x60|@@', re.I)
-_NAME = re.compile(r"""<<\s*widget\s+["']?([a-zA-Z_]\w*)""")
+_NAME = re.compile(r"""<<\s*widget\s+["']?([a-zA-Z_]\w*(?:-\w+)*)""")
 
 
-def inventory(host):
+def inventory(host, *, extended=False):
     counts, index = Counter(), {}
     for name, body in host.passages.items():
         if "<<" not in body:
             continue
         blocks, opaque = definitions(body) if name in host.widgets else ({}, [])
+        # New syntax is available to the review index first. Keep historical
+        # automatic migration cohorts unchanged until each consumer is verified.
+        if not extended and any("-" in key for key in blocks):
+            blocks = {}
         if not blocks:
-            counts.update(_NAME.findall(body))
+            keys = _NAME.findall(body)
+            counts.update(keys if extended else (k.split("-", 1)[0] for k in keys))
             continue
         counts.update(blocks.keys())
         index[name] = blocks, opaque

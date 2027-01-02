@@ -72,12 +72,10 @@ def replay(payload, units=None):
     shared = person_labels and pronouns.shared_host(u for group in lookup.values() for u in group)
     displays = elision.contexts(u for group in lookup.values() for u in group) if shared else {}
     lower = lower_names.Context(u for group in lookup.values() for u in group)
-    # Recognize only the entire reviewed module, never a user-supplied exemption flag.
-    actor_bundle = False
-    if units is not None and not tb[OUTPUT] and len(tb[STORY]) == 920:
-        from .actor_module import prove
-        actor_bundle = prove([[e["pN"], e["pos"], e["f"], e["t"]] for e in tb[STORY]],
-                               (u for group in lookup.values() for u in group))
+    # Recognize the fixed module only. Its presence never approves neighbouring text.
+    from .actor_module import proven_subset, identity
+    actor_bundle = proven_subset(tb[STORY], (u for group in lookup.values() for u in group)) if units is not None else set()
+    protected = {e[0] for e in actor_bundle} - {"Widgets Text"}
     roles = set()
     targets = {}
     for key, entries in addresses.items():
@@ -110,7 +108,7 @@ def replay(payload, units=None):
                         "OFFSET_MISMATCH", f"{key} 的 UTF-16 位置 {pos} 未命中", 4)
                 fragments.extend((body[cursor:start], item["t"]))
                 cursor = start + len(original)
-            if actor_bundle:
+            if actor_bundle and macros and identity(item) in actor_bundle:
                 errors = []
             elif macros:
                 errors, _ = check_span(macros, start, original, item["t"],
@@ -166,7 +164,13 @@ def replay(payload, units=None):
             item["context_deferred"] = deferred
         if body is not None:
             fragments.append(body[cursor:])
-            item.update(before=sha(body), after=sha("".join(fragments)))
+            final = "".join(fragments)
+            if key[0] == "passage" and key[1] in protected:
+                from .guard_migration import actor_trace
+                from .omission_migration import normalized
+                require(actor_trace(body) == actor_trace(normalized(final)), "MODULE_ORDER",
+                        "合并后人物调用或控制顺序改变", 4)
+            item.update(before=sha(body), after=sha(final))
         targets[token] = item
     lower_names.paired(roles)
     return targets
@@ -289,7 +293,10 @@ def output_version(cfg, game, fingerprint):
     return cfg.mod_version or f"v{game}-p0-{fingerprint[:12]}"
 
 
-def build(cfg, args, result, data, *, actor_module=False):
+def build(cfg, args, result, data, *, actor_module=False, preview_module=None):
+    if preview_module is not None:
+        require(args.trial and not (cfg.sample or actor_module or args.probe),
+                "MODULE_TRIAL_ONLY", "模拟模块只能在完整项目的 --trial 中预览", 3)
     from .pipeline import snapshot
     if cfg.sample:
         require(args.trial, "SAMPLE_TRIAL_ONLY", "局部样本只能构建 --trial 试验包", 3)
@@ -312,12 +319,35 @@ def build(cfg, args, result, data, *, actor_module=False):
             "REVIEW_REQUIRED", "尚有待审目标或未解释旧词条。可先 --trial 输出不完整测试副本", 3,
             **stats)
     original, base = inspect_mod(cfg.mod)
-    payload = compile_payload(base, data["rows"], data["refs"])
+    rows = data["rows"]
+    preview_ids = []
+    if preview_module is not None:
+        from .actor_migration import PINS
+        from .actor_module import identity, preview_rows, prove
+        require(cfg.old_host and cfg.new_host and
+                tuple(map(hashfile, (cfg.old_host, cfg.new_host, cfg.mod))) == PINS,
+                "MODULE_HOST", "模块不适用于这组输入", 3)
+        digest = hashfile(preview_module)
+        verify_shell(cfg.mod, preview_module)
+        _, module = inspect_mod(preview_module)
+        tb = typeb(module)
+        entries = [identity(e) for e in tb[STORY]]
+        require(not tb[OUTPUT] and prove(entries, data["units"]) and hashfile(preview_module) == digest,
+                "MODULE_PROOF", "未识别的模块内容或输入已改变", 3)
+        from .review import decisions
+        deferred = {r["id"] for r in decisions(args.review)
+                    if r["action"].strip().lower() == "defer"} if args.review else set()
+        require(not args.review or hashfile(args.review) == review_hash, "REVIEW_CHANGED", "审核表已变化", 3)
+        rows, preview_ids = preview_rows(rows, entries, deferred=deferred)
+        stats.update(preview_only=len(preview_ids), preview_sha256=digest)
+    payload = compile_payload(base, rows, data["refs"])
     exact = replay(payload, data["units"])
     raw = dumps(payload).encode("utf-8")
     fingerprint = sha(raw)
     game = result["sources"]["new"]["version"]
     version = output_version(cfg, game, fingerprint)
+    if preview_ids:
+        version = f"v{game}-UNREVIEWED-preview-{fingerprint[:12]}"
     boot = make_boot(original, game, version)
     probe_boot = make_boot(original, game, version+"-probe", True) if args.probe else None
     observed_run = snapshot(cfg)[0]
@@ -348,7 +378,9 @@ def build(cfg, args, result, data, *, actor_module=False):
     if not args.dry_run:
         write_json(folder/"targets.json", exact)
         write_lines(folder/"ledger.jsonl", ledger)
-        write_lines(folder/"omitted.jsonl", (r for r in data["rows"] if not r["translation"]))
+        write_lines(folder/"omitted.jsonl", (r for r in rows if not r["translation"]))
+        if preview_ids:
+            write_json(folder/"preview.json", dict(source=digest, pending=preview_ids))
         write_json(folder/"build.json", dict(run=run, profile=profile, artifacts=artifacts,
                                             stats=stats, mod=hashfile(cfg.mod),
                                             review=review_hash, sample=result["summary"].get("sample")))

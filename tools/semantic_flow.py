@@ -208,14 +208,14 @@ def main(args):
     target.guard()
     require(not args.review or digest == hashfile(args.review), "REVIEW_CHANGED", "审核表已变化", 3)
     args.dry_run = False
-    built = pack.build(target, args, result, data)
+    built = pack.build(target, args, result, data, preview_module=getattr(args, "preview_module", None))
     path = Path(built["artifacts"][0]["path"])
     record = read_json(path.parent/"build.json")
     report, _ = pack.describe(path, cfg.mod, data["units"])
     profile = pack.verify_receipt(path, report, run, cfg.mod)
     require(record["review"] == digest and profile == built["profile"] and report["replay"] == "exact"
             and report["game_dep"] == "="+result["sources"]["new"]["version"]
-            and report["entries"] == built["stats"]["selected"], "FLOW_VERIFY", "构建回读不一致", 4)
+            and report["entries"] == built["stats"]["selected"] + built["stats"].get("preview_only", 0), "FLOW_VERIFY", "构建回读不一致", 4)
     final = dict(profile=profile, stats=built["stats"], verified=report)
     write_json(dest/"verified.json", final)
     return final
@@ -239,6 +239,7 @@ if __name__ == "__main__":
             if cmd == "build":
                 p.add_argument("--out", type=Path, required=True)
                 p.add_argument("--trial", action="store_true")
+                p.add_argument("--preview-module", type=Path, help="仅 --trial，预览固定人物模块，不写入审核")
     try:
         print(dumps(main(parser.parse_args())))
     except Problem as exc:

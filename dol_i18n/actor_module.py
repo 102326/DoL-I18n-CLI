@@ -56,3 +56,41 @@ class ActorChecks(PassageChecks):
 
     def explicit(self, row, value):
         return [] if row["actor_draft"] == value else ["actor_binding"]
+
+
+def identity(entry):
+    return entry["pN"], entry["pos"], entry["f"], entry["t"]
+
+
+def proven_subset(entries, units):
+    """One fixed contract inside a larger payload. No exemptions for its neighbours."""
+    from .omission_migration import HIDDEN
+    selected = [identity(e) for e in entries
+                if e["pN"] == "Widgets Text" or any(w in e["t"] for w in HIDDEN.values())]
+    return set(selected) if len(selected) == 920 and prove(selected, units) else set()
+
+
+def preview_rows(rows, entries, *, deferred=()):
+    """Return projected rows, leaving the review ledger untouched."""
+    from .review import HARD
+    from .omission_migration import HIDDEN
+    todo = {(n, p, f): t for n, p, f, t in entries}
+    require(len(todo) == len(entries), "MODULE_DUPLICATE", "模块位置重复", 3)
+    output, ids = [], []
+    for r in rows:
+        k = r["name"], r["pos"], r["original"]
+        if r["kind"] == "passage" and k in todo:
+            value = todo.pop(k)
+            require(r["decision"] == "review" and r["id"] not in deferred and not r["translation"]
+                    and not HARD.intersection(r["issues"]),
+                    "MODULE_CONFLICT", "已有决定或目标冲突，不能用模块覆盖", 3, row=r["id"])
+            if k[0] != "Widgets Text":
+                old = value
+                for wrapper in HIDDEN.values():
+                    old = old.replace(wrapper, "")
+                require(r["candidates"] == [old], "MODULE_SOURCE", "原位置候选已改变", 3, row=r["id"])
+            ids.append(r["id"])
+            r = dict(r, translation=value)
+        output.append(r)
+    require(not todo, "MODULE_MISSING", "部分模块位置未找到，不能部分合并", 3)
+    return output, ids
